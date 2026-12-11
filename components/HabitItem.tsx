@@ -3,13 +3,14 @@ import { LinkifiedText } from "@/components/LinkifiedText";
 import { PlatformDatePicker } from "@/components/PlatformDatePicker";
 import { useApi } from "@/context/ApiContext";
 import { useEffectiveDoneState } from "@/hooks/useEffectiveDoneState";
-import { useTodoEditingContext } from "@/hooks/useTodoEditing";
+import { useTodoRowEditing } from "@/hooks/useTodoEditing";
 import {
   HabitStatus,
   HabitStatusGraphEntry,
   MiniGraphEntry,
   Todo,
 } from "@/services/api";
+import { formatLocalDate } from "@/utils/dateFormatting";
 import { computeHabitGraphWindow } from "@/utils/habitGraphLayout";
 import { getTodoKey } from "@/utils/todoKey";
 import { useRouter } from "expo-router";
@@ -76,44 +77,37 @@ function normalizeGraphData(
     return graphData;
   }
 
-  // Calculate how many days before/after today we have
-  const daysBeforeToday = todayIndex;
-  const daysAfterToday = graphData.length - todayIndex - 1;
+  // Calculate slice bounds directly without repeated findIndex scans
+  let start = 0;
+  let end = graphData.length;
+  let effectiveToday = todayIndex;
 
-  let result = graphData;
-
-  // Truncate if we have more days before today than needed
-  if (daysBeforeToday > preceding) {
-    const startIndex = daysBeforeToday - preceding;
-    result = result.slice(startIndex);
+  if (effectiveToday > preceding) {
+    start = effectiveToday - preceding;
+    effectiveToday = preceding;
   }
 
-  // Truncate if we have more days after today than needed
+  const daysAfterToday = end - start - effectiveToday - 1;
   if (daysAfterToday > following) {
-    const newTodayIndex = result.findIndex(
-      (e) => e.completionNeededToday !== undefined,
-    );
-    result = result.slice(0, newTodayIndex + following + 1);
+    end = start + effectiveToday + following + 1;
   }
 
-  // Recalculate today index after truncation
-  const newTodayIndex = result.findIndex(
-    (e) => e.completionNeededToday !== undefined,
-  );
-  const newDaysBeforeToday = newTodayIndex;
+  let result =
+    start > 0 || end < graphData.length
+      ? graphData.slice(start, end)
+      : graphData;
 
   // Pad if we have fewer days before today than needed
-  if (newDaysBeforeToday < preceding) {
-    const daysToAdd = preceding - newDaysBeforeToday;
+  if (effectiveToday < preceding) {
+    const daysToAdd = preceding - effectiveToday;
     const firstDate = new Date(result[0].date + "T00:00:00");
 
     const placeholderEntries: MiniGraphEntry[] = [];
     for (let i = daysToAdd; i > 0; i--) {
       const placeholderDate = new Date(firstDate);
       placeholderDate.setDate(placeholderDate.getDate() - i);
-      const dateStr = placeholderDate.toISOString().split("T")[0];
       placeholderEntries.push({
-        date: dateStr,
+        date: formatLocalDate(placeholderDate),
         conformingRatio: -1, // Special value to indicate "no data"
         completed: false,
       });
@@ -156,7 +150,8 @@ export const HabitItem = React.memo(function HabitItem({
   const theme = useTheme();
   const router = useRouter();
   const api = useApi();
-  const { quickComplete, completingIds } = useTodoEditingContext();
+  const key = getTodoKey(todo);
+  const { quickComplete, isCompleting } = useTodoRowEditing(key);
   const { width: screenWidth } = useWindowDimensions();
 
   const [menuVisible, setMenuVisible] = useState(false);
@@ -168,9 +163,10 @@ export const HabitItem = React.memo(function HabitItem({
   const [confirmEntry, setConfirmEntry] = useState<MiniGraphEntry | null>(null);
   const [isUncompleting, setIsUncompleting] = useState(false);
 
-  const key = getTodoKey(todo);
-  const isCompleting = completingIds.has(key);
   const wasCompletingRef = useRef(false);
+  const openMenu = useCallback(() => setMenuVisible(true), []);
+  const closeMenu = useCallback(() => setMenuVisible(false), []);
+  const dismissDatePicker = useCallback(() => setShowDatePicker(false), []);
 
   // Calculate how many cells can fit based on screen width
   const { preceding, following } = useMemo(
@@ -390,12 +386,12 @@ export const HabitItem = React.memo(function HabitItem({
             )}
             <Menu
               visible={menuVisible}
-              onDismiss={() => setMenuVisible(false)}
+              onDismiss={closeMenu}
               anchor={
                 <Button
                   mode={needsCompletion ? "contained" : "outlined"}
                   compact
-                  onPress={() => setMenuVisible(true)}
+                  onPress={openMenu}
                   disabled={isCompleting}
                   loading={isCompleting}
                   icon="check"
@@ -406,22 +402,26 @@ export const HabitItem = React.memo(function HabitItem({
               }
               anchorPosition="bottom"
             >
-              <Menu.Item
-                onPress={handleCompleteToday}
-                title="Today"
-                leadingIcon="calendar-today"
-              />
-              <Menu.Item
-                onPress={handleCompleteYesterday}
-                title="Yesterday"
-                leadingIcon="calendar-arrow-left"
-              />
-              <Divider />
-              <Menu.Item
-                onPress={handleOpenDatePicker}
-                title="Choose date..."
-                leadingIcon="calendar"
-              />
+              {menuVisible && (
+                <>
+                  <Menu.Item
+                    onPress={handleCompleteToday}
+                    title="Today"
+                    leadingIcon="calendar-today"
+                  />
+                  <Menu.Item
+                    onPress={handleCompleteYesterday}
+                    title="Yesterday"
+                    leadingIcon="calendar-arrow-left"
+                  />
+                  <Divider />
+                  <Menu.Item
+                    onPress={handleOpenDatePicker}
+                    title="Choose date..."
+                    leadingIcon="calendar"
+                  />
+                </>
+              )}
             </Menu>
           </View>
         </View>
@@ -442,54 +442,58 @@ export const HabitItem = React.memo(function HabitItem({
         </View>
       </View>
 
-      {/* Date picker - rendered outside Pressable to prevent touch conflicts */}
-      <PlatformDatePicker
-        mode="date"
-        visible={showDatePicker}
-        value={new Date()}
-        maximumDate={new Date()}
-        onChange={handleDatePicked}
-        onDismiss={() => setShowDatePicker(false)}
-      />
+      {/* Date picker - mounted only while open */}
+      {showDatePicker && (
+        <PlatformDatePicker
+          mode="date"
+          visible
+          value={new Date()}
+          maximumDate={new Date()}
+          onChange={handleDatePicked}
+          onDismiss={dismissDatePicker}
+        />
+      )}
 
-      {/* Confirmation dialog for completing/uncompleting habit on a specific date */}
-      <Portal>
-        <Dialog
-          visible={confirmEntry !== null}
-          onDismiss={() => !isUncompleting && setConfirmEntry(null)}
-        >
-          <Dialog.Title>
-            {confirmEntry?.completed ? "Remove Completion" : "Complete Habit"}
-          </Dialog.Title>
-          <Dialog.Content>
-            <Text>
-              {confirmEntry?.completed
-                ? `Remove completion for "${todo.title}" on ${formattedConfirmDate}?`
-                : `Mark "${todo.title}" as complete for ${formattedConfirmDate}?`}
-            </Text>
-          </Dialog.Content>
-          <Dialog.Actions>
-            <Button
-              onPress={() => setConfirmEntry(null)}
-              disabled={isUncompleting}
-            >
-              Cancel
-            </Button>
-            {confirmEntry?.completed ? (
+      {/* Confirmation dialog - mounted only while a cell is selected */}
+      {confirmEntry !== null && (
+        <Portal>
+          <Dialog
+            visible
+            onDismiss={() => !isUncompleting && setConfirmEntry(null)}
+          >
+            <Dialog.Title>
+              {confirmEntry.completed ? "Remove Completion" : "Complete Habit"}
+            </Dialog.Title>
+            <Dialog.Content>
+              <Text>
+                {confirmEntry.completed
+                  ? `Remove completion for "${todo.title}" on ${formattedConfirmDate}?`
+                  : `Mark "${todo.title}" as complete for ${formattedConfirmDate}?`}
+              </Text>
+            </Dialog.Content>
+            <Dialog.Actions>
               <Button
-                onPress={handleConfirmUncomplete}
-                loading={isUncompleting}
+                onPress={() => setConfirmEntry(null)}
                 disabled={isUncompleting}
-                textColor={theme.colors.error}
               >
-                Remove
+                Cancel
               </Button>
-            ) : (
-              <Button onPress={handleConfirmComplete}>Complete</Button>
-            )}
-          </Dialog.Actions>
-        </Dialog>
-      </Portal>
+              {confirmEntry.completed ? (
+                <Button
+                  onPress={handleConfirmUncomplete}
+                  loading={isUncompleting}
+                  disabled={isUncompleting}
+                  textColor={theme.colors.error}
+                >
+                  Remove
+                </Button>
+              ) : (
+                <Button onPress={handleConfirmComplete}>Complete</Button>
+              )}
+            </Dialog.Actions>
+          </Dialog>
+        </Portal>
+      )}
     </>
   );
 });

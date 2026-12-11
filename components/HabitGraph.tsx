@@ -1,7 +1,7 @@
 import { useHabitConfig } from "@/hooks/useHabitConfig";
 import { MiniGraphEntry, WindowSpecStatus } from "@/services/api";
 import { getHabitCellColor } from "@/utils/habitColors";
-import { useCallback, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   LayoutChangeEvent,
   Platform,
@@ -21,17 +21,19 @@ interface HabitGraphProps {
 
 interface GraphCellProps {
   entry: MiniGraphEntry;
+  index: number;
   isToday: boolean;
   isNextRequired: boolean;
   isFuture: boolean;
+  primaryColor: string;
   colors: { conforming: string; notConforming: string };
   glyphs: {
     completionNeededToday: string;
     completed: string;
     nextRequired: string;
   };
-  onPress?: () => void;
-  onLayout?: (event: LayoutChangeEvent) => void;
+  onCellPress?: (entry: MiniGraphEntry) => void;
+  onCellLayout?: (index: number, event: LayoutChangeEvent) => void;
 }
 
 // Convert a duration record to days
@@ -67,17 +69,18 @@ interface CellLayout {
   width: number;
 }
 
-function GraphCell({
+const GraphCell = React.memo(function GraphCell({
   entry,
+  index,
   isToday,
   isNextRequired,
   isFuture,
+  primaryColor,
   colors,
   glyphs,
-  onPress,
-  onLayout,
+  onCellPress,
+  onCellLayout,
 }: GraphCellProps) {
-  const theme = useTheme();
   // conformingRatio of -1 indicates "no data" (habit didn't exist yet)
   const isNoData = entry.conformingRatio === -1;
   const backgroundColor = isNoData
@@ -94,7 +97,7 @@ function GraphCell({
     : null;
 
   // Extract day number from date string (YYYY-MM-DD)
-  const dayNumber = parseInt(entry.date.split("-")[2], 10);
+  const dayNumber = parseInt(entry.date.slice(8, 10), 10);
 
   // Don't show glyphs for "no data" cells
   let glyph = "";
@@ -113,14 +116,25 @@ function GraphCell({
     }
   }
 
+  const handlePress = useCallback(() => {
+    onCellPress?.(entry);
+  }, [onCellPress, entry]);
+
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      onCellLayout?.(index, event);
+    },
+    [onCellLayout, index],
+  );
+
   return (
     <Pressable
-      onPress={isNoData ? undefined : onPress}
-      onLayout={onLayout}
+      onPress={!isNoData && onCellPress ? handlePress : undefined}
+      onLayout={onCellLayout ? handleLayout : undefined}
       style={({ pressed }) => [
         styles.cell,
         { backgroundColor },
-        isToday && [styles.todayCell, { borderColor: theme.colors.primary }],
+        isToday && [styles.todayCell, { borderColor: primaryColor }],
         isFuture && styles.futureCell,
         isNoData && styles.noDataCell,
         pressed && !isNoData && styles.cellPressed,
@@ -144,31 +158,104 @@ function GraphCell({
       ) : null}
     </Pressable>
   );
-}
+});
 
-export function HabitGraph({
+export const HabitGraph = React.memo(function HabitGraph({
   miniGraph,
   expanded = false,
   onCellPress,
   nextRequiredDate,
   windowSpecsStatus,
 }: HabitGraphProps) {
+  const theme = useTheme();
   const { colors, glyphs } = useHabitConfig();
+  const needsWindowBars = Boolean(
+    windowSpecsStatus && windowSpecsStatus.length > 0,
+  );
+  const graphLength = miniGraph?.length ?? 0;
+
+  // Accumulate per-cell layouts in a ref and flush to React state ONCE when
+  // all cells have reported (or when a measured cell actually changes),
+  // eliminating the N-render cascade on mount.
+  const pendingLayoutsRef = useRef<Map<number, CellLayout>>(new Map());
+  const measuredLengthRef = useRef(graphLength);
+  if (measuredLengthRef.current !== graphLength) {
+    measuredLengthRef.current = graphLength;
+    pendingLayoutsRef.current = new Map();
+  }
+
   const [cellLayouts, setCellLayouts] = useState<Map<number, CellLayout>>(
-    new Map(),
+    () => new Map(),
   );
 
   const handleCellLayout = useCallback(
     (index: number, event: LayoutChangeEvent) => {
       const { x, width } = event.nativeEvent.layout;
-      setCellLayouts((prev) => {
-        const next = new Map(prev);
-        next.set(index, { x, width });
-        return next;
-      });
+      const pending = pendingLayoutsRef.current;
+      const existing = pending.get(index);
+      if (existing && existing.x === x && existing.width === width) {
+        return;
+      }
+      pending.set(index, { x, width });
+      if (pending.size === measuredLengthRef.current) {
+        setCellLayouts(new Map(pending));
+      }
     },
     [],
   );
+
+  const layoutCallback = needsWindowBars ? handleCellLayout : undefined;
+
+  const { windowBars, rowWidth } = useMemo(() => {
+    if (
+      !needsWindowBars ||
+      !windowSpecsStatus ||
+      !miniGraph ||
+      cellLayouts.size !== miniGraph.length
+    ) {
+      return { windowBars: [], rowWidth: 0 };
+    }
+
+    const parsedDates = miniGraph.map((e) => new Date(e.date + "T00:00:00"));
+    const bars = [...windowSpecsStatus]
+      .sort((a, b) => durationToDays(a.duration) - durationToDays(b.duration))
+      .map((specStatus) => {
+        // Use backend-provided window boundaries instead of recalculating
+        const windowStart = new Date(specStatus.windowStart);
+        const windowEnd = new Date(specStatus.windowEnd);
+
+        let startCellIndex = -1;
+        let endCellIndex = -1;
+
+        for (let i = 0; i < parsedDates.length; i++) {
+          const cellDate = parsedDates[i];
+          // windowEnd is exclusive (assessment-end = midnight of next day)
+          // so use < instead of <= to exclude the next day's cell
+          if (cellDate >= windowStart && cellDate < windowEnd) {
+            if (startCellIndex === -1) startCellIndex = i;
+            endCellIndex = i;
+          }
+        }
+
+        if (startCellIndex === -1) return null;
+
+        const startLayout = cellLayouts.get(startCellIndex);
+        const endLayout = cellLayouts.get(endCellIndex);
+        if (!startLayout || !endLayout) return null;
+
+        const left = startLayout.x;
+        const right = endLayout.x + endLayout.width;
+        const width = right - left;
+
+        return { specStatus, left, width, startCellIndex, endCellIndex };
+      })
+      .filter((bar): bar is NonNullable<typeof bar> => bar !== null);
+
+    const lastLayout = cellLayouts.get(miniGraph.length - 1);
+    const width = lastLayout ? lastLayout.x + lastLayout.width : 0;
+
+    return { windowBars: bars, rowWidth: width };
+  }, [needsWindowBars, windowSpecsStatus, miniGraph, cellLayouts]);
 
   if (!miniGraph || miniGraph.length === 0) {
     return null;
@@ -181,86 +268,29 @@ export function HabitGraph({
   const effectiveTodayIndex =
     todayIndex >= 0 ? todayIndex : miniGraph.length - 1;
 
-  // Parse dates for window calculations
-  const parsedDates = miniGraph.map((e) => new Date(e.date + "T00:00:00"));
-
-  // Calculate window bars based on actual cell layouts and windowSpecsStatus
-  const windowBars =
-    windowSpecsStatus && cellLayouts.size === miniGraph.length
-      ? [...windowSpecsStatus]
-          .sort(
-            (a, b) => durationToDays(a.duration) - durationToDays(b.duration),
-          )
-          .map((specStatus) => {
-            // Use backend-provided window boundaries instead of recalculating
-            const windowStart = new Date(specStatus.windowStart);
-            const windowEnd = new Date(specStatus.windowEnd);
-
-            let startCellIndex = -1;
-            let endCellIndex = -1;
-
-            for (let i = 0; i < parsedDates.length; i++) {
-              const cellDate = parsedDates[i];
-              // windowEnd is exclusive (assessment-end = midnight of next day)
-              // so use < instead of <= to exclude the next day's cell
-              if (cellDate >= windowStart && cellDate < windowEnd) {
-                if (startCellIndex === -1) startCellIndex = i;
-                endCellIndex = i;
-              }
-            }
-
-            if (startCellIndex === -1) return null;
-
-            const startLayout = cellLayouts.get(startCellIndex);
-            const endLayout = cellLayouts.get(endCellIndex);
-            if (!startLayout || !endLayout) return null;
-
-            const left = startLayout.x;
-            const right = endLayout.x + endLayout.width;
-            const width = right - left;
-
-            return { specStatus, left, width, startCellIndex, endCellIndex };
-          })
-          .filter(Boolean)
-      : [];
-
-  const renderCell = (entry: MiniGraphEntry, index: number) => {
-    const isToday = index === effectiveTodayIndex;
-    const isFuture = index > effectiveTodayIndex;
-
-    return (
-      <GraphCell
-        key={entry.date}
-        entry={entry}
-        isToday={isToday}
-        isNextRequired={entry.date === nextRequiredDate}
-        isFuture={isFuture}
-        colors={colors}
-        glyphs={glyphs}
-        onPress={onCellPress ? () => onCellPress(entry) : undefined}
-        onLayout={(e) => handleCellLayout(index, e)}
-      />
-    );
-  };
-
-  // Calculate the total width of the cells row for proper centering
-  const rowWidth =
-    cellLayouts.size === miniGraph.length
-      ? (() => {
-          const lastLayout = cellLayouts.get(miniGraph.length - 1);
-          return lastLayout ? lastLayout.x + lastLayout.width : 0;
-        })()
-      : 0;
-
   return (
     <View style={styles.outerContainer} testID="habit-graph">
       <View style={[styles.row, expanded && styles.expandedContainer]}>
-        {miniGraph.map((entry, index) => renderCell(entry, index))}
+        {miniGraph.map((entry, index) => (
+          <GraphCell
+            key={entry.date}
+            entry={entry}
+            index={index}
+            isToday={index === effectiveTodayIndex}
+            isNextRequired={entry.date === nextRequiredDate}
+            isFuture={index > effectiveTodayIndex}
+            primaryColor={theme.colors.primary}
+            colors={colors}
+            glyphs={glyphs}
+            onCellPress={onCellPress}
+            onCellLayout={layoutCallback}
+          />
+        ))}
       </View>
       {windowBars.length > 0 && rowWidth > 0 && (
         <View style={[styles.windowBarsContainer, { width: rowWidth }]}>
           {windowBars.map((bar, index) => {
-            const { specStatus } = bar!;
+            const { specStatus } = bar;
             const barColor = getHabitCellColor(
               specStatus.conformingRatio,
               colors,
@@ -274,8 +304,8 @@ export function HabitGraph({
                   style={[
                     styles.windowBar,
                     {
-                      left: bar!.left,
-                      width: bar!.width,
+                      left: bar.left,
+                      width: bar.width,
                       backgroundColor: barColor,
                       borderColor: barColor,
                     },
@@ -319,7 +349,7 @@ export function HabitGraph({
       )}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   outerContainer: {
