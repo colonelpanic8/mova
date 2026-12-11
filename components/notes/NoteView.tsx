@@ -7,7 +7,7 @@ import {
 } from "@/hooks/queryKeys";
 import type { NoteResponse } from "@/services/api";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { RefreshControl, ScrollView, StyleSheet, View } from "react-native";
 import { ActivityIndicator, Text, useTheme } from "react-native-paper";
 
@@ -44,14 +44,18 @@ export function NoteView({ noteRef, expandAll = null }: NoteViewProps) {
   const openNote = useOpenNote();
   const noteQuery = useNoteQuery(noteRef);
   const data = noteQuery.data;
-  const defaultExpanded = expandAll ?? headingsStartExpanded(data);
+  const { refetch } = noteQuery;
+  const defaultExpanded = useMemo(
+    () => expandAll ?? headingsStartExpanded(data),
+    [expandAll, data],
+  );
 
   const [refreshing, setRefreshing] = useState(false);
-  const onRefresh = async () => {
+  const onRefresh = useCallback(async () => {
     setRefreshing(true);
-    await noteQuery.refetch();
+    await refetch();
     setRefreshing(false);
-  };
+  }, [refetch]);
   const refreshControl = (
     <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
   );

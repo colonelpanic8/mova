@@ -1,6 +1,6 @@
 import type { NoteBacklink, NoteSummary } from "@/services/api";
 import MaterialCommunityIcons from "@expo/vector-icons/MaterialCommunityIcons";
-import { useState, type ReactNode } from "react";
+import { memo, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import { Text, useTheme } from "react-native-paper";
 
@@ -105,7 +105,7 @@ interface BacklinksPanelProps {
 }
 
 /** Connections of a note, laid out like org-roam's backlinks buffer. */
-export function BacklinksPanel({
+export const BacklinksPanel = memo(function BacklinksPanel({
   backlinks,
   unlinked = [],
   links,
@@ -142,7 +142,7 @@ export function BacklinksPanel({
       </Section>
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   section: {

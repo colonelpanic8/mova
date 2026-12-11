@@ -10,8 +10,10 @@ import { useRouter } from "expo-router";
 import {
   createContext,
   Fragment,
+  memo,
   useCallback,
   useContext,
+  useMemo,
   useState,
   type ReactNode,
 } from "react";
@@ -23,14 +25,23 @@ import {
   View,
   type TextStyle,
 } from "react-native";
-import { IconButton, Text, useTheme } from "react-native-paper";
+import { IconButton, Text, useTheme, type MD3Theme } from "react-native-paper";
 
 const EXTERNAL_LINK = /^(https?|mailto):/i;
 
 type OpenNote = (ref: string) => void;
+type OpenLink = (link: { href: string; ref: string | null }) => void;
+
+interface NoteRenderContextValue {
+  theme: MD3Theme;
+  openNote: OpenNote;
+  openLink: OpenLink;
+  getTodoStateColor: (keyword: string) => string;
+}
 
 const OpenNoteContext = createContext<OpenNote | null>(null);
 const ExpandedContext = createContext(true);
+const NoteRenderContext = createContext<NoteRenderContextValue | null>(null);
 
 /**
  * Overrides what opening a note does for the notes rendered inside, e.g. to
@@ -74,6 +85,30 @@ function useOpenLink() {
   );
 }
 
+function useNoteRenderContext(): NoteRenderContextValue {
+  const ctx = useContext(NoteRenderContext);
+  if (ctx) return ctx;
+  throw new Error("Note content blocks must render inside NoteRenderProvider");
+}
+
+function NoteRenderProvider({ children }: { children: ReactNode }) {
+  const theme = useTheme();
+  const openNote = useOpenNote();
+  const openLink = useOpenLink();
+  const { getTodoStateColor } = useColorPalette();
+
+  const value = useMemo<NoteRenderContextValue>(
+    () => ({ theme, openNote, openLink, getTodoStateColor }),
+    [theme, openNote, openLink, getTodoStateColor],
+  );
+
+  return (
+    <NoteRenderContext.Provider value={value}>
+      {children}
+    </NoteRenderContext.Provider>
+  );
+}
+
 export function countHeadings(content: NoteContentData): number {
   return content.children.reduce(
     (total, child) => total + 1 + countHeadings(child),
@@ -87,10 +122,11 @@ export function inlineText(inlines: NoteInline[]): string {
     .join("");
 }
 
-function Inlines({ inlines }: { inlines: NoteInline[] }) {
-  const theme = useTheme();
-  const openLink = useOpenLink();
-
+function renderInlines(
+  inlines: NoteInline[],
+  theme: MD3Theme,
+  openLink: OpenLink,
+): ReactNode {
   return inlines.map((inline, index) => {
     switch (inline.t) {
       case "text":
@@ -126,19 +162,24 @@ function Inlines({ inlines }: { inlines: NoteInline[] }) {
             }
             onPress={navigable ? () => openLink(inline) : undefined}
           >
-            <Inlines inlines={inline.c} />
+            {renderInlines(inline.c, theme, openLink)}
           </Text>
         );
       }
       default:
         return (
           <Text key={index} style={EMPHASIS_STYLES[inline.t]}>
-            <Inlines inlines={inline.c} />
+            {renderInlines(inline.c, theme, openLink)}
           </Text>
         );
     }
   });
 }
+
+const Inlines = memo(function Inlines({ inlines }: { inlines: NoteInline[] }) {
+  const { theme, openLink } = useNoteRenderContext();
+  return <>{renderInlines(inlines, theme, openLink)}</>;
+});
 
 const EMPHASIS_STYLES: Record<
   "bold" | "italic" | "underline" | "strike-through",
@@ -150,16 +191,20 @@ const EMPHASIS_STYLES: Record<
   "strike-through": { textDecorationLine: "line-through" },
 };
 
-function Paragraph({ inlines }: { inlines: NoteInline[] }) {
+const Paragraph = memo(function Paragraph({
+  inlines,
+}: {
+  inlines: NoteInline[];
+}) {
   return (
     <Text variant="bodyMedium" style={styles.paragraph} selectable>
       <Inlines inlines={inlines} />
     </Text>
   );
-}
+});
 
-function Preformatted({ value }: { value: string }) {
-  const theme = useTheme();
+const Preformatted = memo(function Preformatted({ value }: { value: string }) {
+  const { theme } = useNoteRenderContext();
   return (
     <ScrollView
       horizontal
@@ -173,10 +218,14 @@ function Preformatted({ value }: { value: string }) {
       </Text>
     </ScrollView>
   );
-}
+});
 
-function ListBlock({ block }: { block: Extract<NoteBlock, { type: "list" }> }) {
-  const theme = useTheme();
+const ListBlock = memo(function ListBlock({
+  block,
+}: {
+  block: Extract<NoteBlock, { type: "list" }>;
+}) {
+  const { theme } = useNoteRenderContext();
   return (
     <View style={styles.list}>
       {block.items.map((item, index) => (
@@ -212,14 +261,14 @@ function ListBlock({ block }: { block: Extract<NoteBlock, { type: "list" }> }) {
       ))}
     </View>
   );
-}
+});
 
-function TableBlock({
+const TableBlock = memo(function TableBlock({
   block,
 }: {
   block: Extract<NoteBlock, { type: "table" }>;
 }) {
-  const theme = useTheme();
+  const { theme } = useNoteRenderContext();
   return (
     <ScrollView horizontal style={styles.table}>
       <View
@@ -255,10 +304,10 @@ function TableBlock({
       </View>
     </ScrollView>
   );
-}
+});
 
-function Block({ block }: { block: NoteBlock }) {
-  const theme = useTheme();
+const Block = memo(function Block({ block }: { block: NoteBlock }) {
+  const { theme } = useNoteRenderContext();
   switch (block.type) {
     case "paragraph":
       return <Paragraph inlines={block.content} />;
@@ -315,20 +364,30 @@ function Block({ block }: { block: NoteBlock }) {
         </View>
       );
   }
-}
+});
 
-function Blocks({ blocks }: { blocks: NoteBlock[] }) {
-  return blocks.map((block, index) => <Block key={index} block={block} />);
-}
+const Blocks = memo(function Blocks({ blocks }: { blocks: NoteBlock[] }) {
+  return (
+    <>
+      {blocks.map((block, index) => (
+        <Block key={index} block={block} />
+      ))}
+    </>
+  );
+});
 
 const HEADING_VARIANTS = ["titleMedium", "titleSmall", "bodyLarge"] as const;
 
-function Heading({ heading, depth }: { heading: NoteHeading; depth: number }) {
-  const theme = useTheme();
+const Heading = memo(function Heading({
+  heading,
+  depth,
+}: {
+  heading: NoteHeading;
+  depth: number;
+}) {
+  const { theme, openNote, getTodoStateColor } = useNoteRenderContext();
   const defaultExpanded = useContext(ExpandedContext);
   const [expanded, setExpanded] = useState(defaultExpanded);
-  const { getTodoStateColor } = useColorPalette();
-  const openNote = useOpenNote();
   const hasBody = heading.blocks.length > 0 || heading.children.length > 0;
 
   return (
@@ -399,7 +458,7 @@ function Heading({ heading, depth }: { heading: NoteHeading; depth: number }) {
       )}
     </View>
   );
-}
+});
 
 interface NoteContentProps {
   content: NoteContentData;
@@ -407,20 +466,33 @@ interface NoteContentProps {
   defaultExpanded: boolean;
 }
 
-export function NoteContent({ content, defaultExpanded }: NoteContentProps) {
+export const NoteContent = memo(function NoteContent({
+  content,
+  defaultExpanded,
+}: NoteContentProps) {
   return (
-    <ExpandedContext.Provider value={defaultExpanded}>
-      <Blocks blocks={content.blocks} />
-      {content.children.map((child, index) => (
-        <Heading key={index} heading={child} depth={0} />
-      ))}
-    </ExpandedContext.Provider>
+    <NoteRenderProvider>
+      <ExpandedContext.Provider value={defaultExpanded}>
+        <Blocks blocks={content.blocks} />
+        {content.children.map((child, index) => (
+          <Heading key={index} heading={child} depth={0} />
+        ))}
+      </ExpandedContext.Provider>
+    </NoteRenderProvider>
   );
-}
+});
 
-export function NoteBlocks({ blocks }: { blocks: NoteBlock[] }) {
-  return <Blocks blocks={blocks} />;
-}
+export const NoteBlocks = memo(function NoteBlocks({
+  blocks,
+}: {
+  blocks: NoteBlock[];
+}) {
+  return (
+    <NoteRenderProvider>
+      <Blocks blocks={blocks} />
+    </NoteRenderProvider>
+  );
+});
 
 const styles = StyleSheet.create({
   paragraph: {
