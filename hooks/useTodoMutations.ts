@@ -10,7 +10,14 @@ import {
   ScheduleTime,
 } from "@/utils/dayPlanning";
 import { getTodoKey } from "@/utils/todoKey";
-import { Dispatch, SetStateAction, useCallback, useState } from "react";
+import { TodoMutationKind, TodoMutationStore } from "@/utils/todoMutationStore";
+import {
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 export interface UseTodoMutationsOptions {
   onTodoUpdated?: (todo: Todo, updates: Partial<Todo>) => void;
@@ -27,10 +34,7 @@ export interface ChangeTodoStateOptions {
   failureLog: string;
 }
 
-export interface UseTodoMutationsResult {
-  completingIds: Set<string>;
-  updatingIds: Set<string>;
-  deletingIds: Set<string>;
+export interface TodoMutationActions {
   scheduleTodo: (todo: Todo, timestamp: Timestamp) => Promise<void>;
   planTodoForDay: (
     todo: Todo,
@@ -46,7 +50,15 @@ export interface UseTodoMutationsResult {
   deleteTodo: (todo: Todo) => Promise<void>;
 }
 
-type IdSetSetter = Dispatch<SetStateAction<Set<string>>>;
+export interface UseTodoMutationsResult extends TodoMutationActions {
+  completingIds: Set<string>;
+  updatingIds: Set<string>;
+  deletingIds: Set<string>;
+}
+
+export interface TodoMutationController extends TodoMutationActions {
+  store: TodoMutationStore;
+}
 
 interface TodoMutation {
   /** The mutation itself; snackbar/refresh calls for its outcomes included. */
@@ -58,28 +70,30 @@ interface TodoMutation {
 }
 
 /**
- * Todo mutations with shared loading-set bookkeeping and snackbar reporting.
- * Each operation tracks its todo's key in the appropriate loading set while
- * in flight and reports failures via the app snackbar.
+ * Non-subscribing controller for todo mutations. Mutations update the backing
+ * `TodoMutationStore` directly so the host component does not re-render when
+ * individual rows enter or leave an in-flight state; rows subscribe to their
+ * own keys via `useSyncExternalStore`.
  */
-export function useTodoMutations(
+export function useTodoMutationController(
   options: UseTodoMutationsOptions = {},
-): UseTodoMutationsResult {
+): TodoMutationController {
   const { onTodoUpdated } = options;
+  const onTodoUpdatedRef = useRef(onTodoUpdated);
+  onTodoUpdatedRef.current = onTodoUpdated;
+
   const api = useApi();
   const invalidateServerData = useServerDataInvalidation();
   const { useClientCompletionTime, extendTodayUntilHour } = useSettings();
   const { showSnackbar } = useSnackbar();
 
-  const [completingIds, setCompletingIds] = useState<Set<string>>(new Set());
-  const [updatingIds, setUpdatingIds] = useState<Set<string>>(new Set());
-  const [deletingIds, setDeletingIds] = useState<Set<string>>(new Set());
+  const [store] = useState(() => new TodoMutationStore());
 
   const runTodoMutation = useCallback(
-    async (todo: Todo, setIds: IdSetSetter, mutation: TodoMutation) => {
+    async (todo: Todo, kind: TodoMutationKind, mutation: TodoMutation) => {
       if (!api) return;
       const key = getTodoKey(todo);
-      setIds((prev) => new Set(prev).add(key));
+      store.add(kind, key);
 
       try {
         await mutation.run(api);
@@ -87,19 +101,15 @@ export function useTodoMutations(
         console.error(mutation.errorLog, err);
         showSnackbar(mutation.errorMessage, { isError: true });
       } finally {
-        setIds((prev) => {
-          const next = new Set(prev);
-          next.delete(key);
-          return next;
-        });
+        store.remove(kind, key);
       }
     },
-    [api, showSnackbar],
+    [api, showSnackbar, store],
   );
 
   const scheduleTodo = useCallback(
     (todo: Todo, timestamp: Timestamp) =>
-      runTodoMutation(todo, setUpdatingIds, {
+      runTodoMutation(todo, "updating", {
         errorLog: "Failed to schedule todo:",
         errorMessage: "Failed to schedule todo",
         run: async (client) => {
@@ -108,7 +118,7 @@ export function useTodoMutations(
           });
           if (result.status === "updated") {
             showSnackbar(`Scheduled: ${todo.title}`);
-            onTodoUpdated?.(todo, { scheduled: timestamp });
+            onTodoUpdatedRef.current?.(todo, { scheduled: timestamp });
             invalidateServerData();
           } else {
             showSnackbar(result.message || "Failed to schedule", {
@@ -117,7 +127,7 @@ export function useTodoMutations(
           }
         },
       }),
-    [runTodoMutation, showSnackbar, onTodoUpdated, invalidateServerData],
+    [runTodoMutation, showSnackbar, invalidateServerData],
   );
 
   const planTodoForDay = useCallback(
@@ -125,7 +135,7 @@ export function useTodoMutations(
       const plannedProperties = {
         [DAILY_PLAN_PROPERTY]: buildDailyPlanValue(date, time),
       };
-      return runTodoMutation(todo, setUpdatingIds, {
+      return runTodoMutation(todo, "updating", {
         errorLog: "Failed to plan todo:",
         errorMessage: "Failed to plan todo",
         run: async (client) => {
@@ -134,7 +144,7 @@ export function useTodoMutations(
           });
           if (result.status === "updated") {
             showSnackbar(`Planned: ${todo.title}`);
-            onTodoUpdated?.(todo, {
+            onTodoUpdatedRef.current?.(todo, {
               properties: { ...todo.properties, ...plannedProperties },
             });
             invalidateServerData();
@@ -146,19 +156,19 @@ export function useTodoMutations(
         },
       });
     },
-    [runTodoMutation, showSnackbar, onTodoUpdated, invalidateServerData],
+    [runTodoMutation, showSnackbar, invalidateServerData],
   );
 
   const updateTodo = useCallback(
     (todo: Todo, updates: TodoUpdates) =>
-      runTodoMutation(todo, setUpdatingIds, {
+      runTodoMutation(todo, "updating", {
         errorLog: "Failed to update todo:",
         errorMessage: "Failed to update todo",
         run: async (client) => {
           const result = await client.updateTodo(todo, updates);
           if (result.status === "updated") {
             showSnackbar(`Updated: ${todo.title}`);
-            onTodoUpdated?.(todo, updates);
+            onTodoUpdatedRef.current?.(todo, updates);
             invalidateServerData();
           } else {
             showSnackbar(result.message || "Failed to update", {
@@ -167,7 +177,7 @@ export function useTodoMutations(
           }
         },
       }),
-    [runTodoMutation, showSnackbar, onTodoUpdated, invalidateServerData],
+    [runTodoMutation, showSnackbar, invalidateServerData],
   );
 
   const changeTodoState = useCallback(
@@ -178,7 +188,7 @@ export function useTodoMutations(
         failureMessage,
         failureLog,
       } = stateOptions;
-      return runTodoMutation(todo, setCompletingIds, {
+      return runTodoMutation(todo, "completing", {
         errorLog: failureLog,
         errorMessage: failureMessage,
         run: async (client) => {
@@ -192,7 +202,9 @@ export function useTodoMutations(
             showSnackbar(
               `${todo.title}: ${result.oldState} → ${result.newState}${successSuffix}`,
             );
-            onTodoUpdated?.(todo, { todo: result.newState || state });
+            onTodoUpdatedRef.current?.(todo, {
+              todo: result.newState || state,
+            });
             invalidateServerData();
           } else {
             showSnackbar(result.message || failureMessage, { isError: true });
@@ -203,7 +215,6 @@ export function useTodoMutations(
     [
       runTodoMutation,
       showSnackbar,
-      onTodoUpdated,
       invalidateServerData,
       useClientCompletionTime,
       extendTodayUntilHour,
@@ -212,7 +223,7 @@ export function useTodoMutations(
 
   const deleteTodo = useCallback(
     (todo: Todo) =>
-      runTodoMutation(todo, setDeletingIds, {
+      runTodoMutation(todo, "deleting", {
         errorLog: "Failed to delete todo:",
         errorMessage: "Failed to delete todo",
         run: async (client) => {
@@ -230,14 +241,48 @@ export function useTodoMutations(
     [runTodoMutation, showSnackbar, invalidateServerData],
   );
 
+  return useMemo(
+    () => ({
+      store,
+      scheduleTodo,
+      planTodoForDay,
+      updateTodo,
+      changeTodoState,
+      deleteTodo,
+    }),
+    [
+      store,
+      scheduleTodo,
+      planTodoForDay,
+      updateTodo,
+      changeTodoState,
+      deleteTodo,
+    ],
+  );
+}
+
+/**
+ * Todo mutations with shared loading-set bookkeeping and snackbar reporting.
+ * Each operation tracks its todo's key in the appropriate loading set while
+ * in flight and reports failures via the app snackbar.
+ */
+export function useTodoMutations(
+  options: UseTodoMutationsOptions = {},
+): UseTodoMutationsResult {
+  const controller = useTodoMutationController(options);
+  const { completingIds, updatingIds, deletingIds } = useSyncExternalStore(
+    controller.store.subscribeAll,
+    controller.store.getSetsSnapshot,
+  );
+
   return {
     completingIds,
     updatingIds,
     deletingIds,
-    scheduleTodo,
-    planTodoForDay,
-    updateTodo,
-    changeTodoState,
-    deleteTodo,
+    scheduleTodo: controller.scheduleTodo,
+    planTodoForDay: controller.planTodoForDay,
+    updateTodo: controller.updateTodo,
+    changeTodoState: controller.changeTodoState,
+    deleteTodo: controller.deleteTodo,
   };
 }

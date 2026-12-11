@@ -9,6 +9,7 @@ import {
   TodoUpdates,
 } from "@/services/api";
 import { dateToTimestamp } from "@/utils/timestampConversion";
+import { useRef } from "react";
 
 export type EditModalType =
   | "schedule"
@@ -95,55 +96,87 @@ export function TodoEditModals({
     onQuickSchedule(editingTodo, dateToTimestamp(date, true));
   };
 
+  // Mount Paper modals/dialogs lazily on first open so screens don't hold
+  // hidden Portals on initial render, while staying mounted after first open
+  // so Paper's fade-out dismiss animation completes cleanly.
+  const mountedPriorityRef = useRef(false);
+  const mountedStateRef = useRef(false);
+  const mountedDeleteRef = useRef(false);
+  if (modalType === "priority") mountedPriorityRef.current = true;
+  if (modalType === "state") mountedStateRef.current = true;
+  if (deleteConfirmTodo !== null) mountedDeleteRef.current = true;
+
+  if (
+    modalType === null &&
+    deleteConfirmTodo === null &&
+    !mountedPriorityRef.current &&
+    !mountedStateRef.current &&
+    !mountedDeleteRef.current
+  ) {
+    return null;
+  }
+
   return (
     <>
       {/* Schedule/Deadline date step */}
-      <PlatformDatePicker
-        mode="date"
-        visible={isDateModal}
-        value={selectedDate}
-        onChange={handleDatePicked}
-        onDismiss={onClose}
-      />
+      {isDateModal && (
+        <PlatformDatePicker
+          mode="date"
+          visible
+          value={selectedDate}
+          onChange={handleDatePicked}
+          onDismiss={onClose}
+        />
+      )}
 
       {/* Schedule/Deadline time step */}
-      <PlatformDatePicker
-        mode="time"
-        visible={isTimeModal}
-        value={selectedDate}
-        onChange={handleTimePicked}
-        onDismiss={onClose}
-      />
+      {isTimeModal && (
+        <PlatformDatePicker
+          mode="time"
+          visible
+          value={selectedDate}
+          onChange={handleTimePicked}
+          onDismiss={onClose}
+        />
+      )}
 
       {/* Quick Schedule (Today/Tomorrow) time step */}
-      <PlatformDatePicker
-        mode="time"
-        visible={modalType === "quickScheduleTime"}
-        value={quickScheduleDate}
-        onChange={handleQuickTimePicked}
-        onDismiss={onClose}
-      />
+      {modalType === "quickScheduleTime" && (
+        <PlatformDatePicker
+          mode="time"
+          visible
+          value={quickScheduleDate}
+          onChange={handleQuickTimePicked}
+          onDismiss={onClose}
+        />
+      )}
 
-      <PrioritySelectModal
-        visible={modalType === "priority"}
-        initialPriority={editingTodo?.priority || ""}
-        onDismiss={onClose}
-        onSave={onSavePriority}
-      />
+      {mountedPriorityRef.current && (
+        <PrioritySelectModal
+          visible={modalType === "priority"}
+          initialPriority={editingTodo?.priority || ""}
+          onDismiss={onClose}
+          onSave={onSavePriority}
+        />
+      )}
 
-      <StateChangeModal
-        visible={modalType === "state"}
-        todo={editingTodo}
-        todoStates={todoStates}
-        onDismiss={onClose}
-        onConfirm={onConfirmState}
-      />
+      {mountedStateRef.current && (
+        <StateChangeModal
+          visible={modalType === "state"}
+          todo={editingTodo}
+          todoStates={todoStates}
+          onDismiss={onClose}
+          onConfirm={onConfirmState}
+        />
+      )}
 
-      <DeleteConfirmDialog
-        todo={deleteConfirmTodo}
-        onDismiss={onDismissDelete}
-        onConfirm={onConfirmDelete}
-      />
+      {mountedDeleteRef.current && (
+        <DeleteConfirmDialog
+          todo={deleteConfirmTodo}
+          onDismiss={onDismissDelete}
+          onConfirm={onConfirmDelete}
+        />
+      )}
     </>
   );
 }
