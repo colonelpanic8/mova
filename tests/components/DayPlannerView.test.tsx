@@ -23,6 +23,13 @@ const mockEditingContext = {
 
 jest.mock("../../hooks/useTodoEditing", () => ({
   useTodoEditingContext: () => mockEditingContext,
+  useTodoEditingActions: () => mockEditingContext,
+  useTodoRowEditing: (key: string) => ({
+    ...mockEditingContext,
+    isCompleting: mockEditingContext.completingIds.has(key),
+    isUpdating: mockEditingContext.updatingIds.has(key),
+    isDeleting: mockEditingContext.deletingIds.has(key),
+  }),
 }));
 
 jest.mock("expo-router", () => ({

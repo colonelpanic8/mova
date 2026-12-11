@@ -1,12 +1,14 @@
 import { LinkifiedText } from "@/components/LinkifiedText";
 import { StatePill } from "@/components/StatePill";
-import { useTodoEditingContext } from "@/hooks/useTodoEditing";
+import { useTodoRowEditing } from "@/hooks/useTodoEditing";
 import { Todo } from "@/services/api";
 import { getTimeFromEntry } from "@/utils/dayPlanning";
+import { toDoneStatesSet } from "@/utils/habitAgenda";
 import { formatHour, formatTime } from "@/utils/timeFormatting";
+import { assignTimelineColumns } from "@/utils/timelineLayout";
 import { getTodoKey } from "@/utils/todoKey";
 import { useRouter } from "expo-router";
-import { useCallback, useMemo } from "react";
+import React, { useCallback, useMemo } from "react";
 import {
   Pressable,
   RefreshControl,
@@ -32,13 +34,8 @@ type TimedEntry = {
   totalMinutes: number;
 };
 
-type PositionedEntry = TimedEntry & {
-  column: number;
-  totalColumns: number;
-};
-
 // Compact todo item for schedule view
-function CompactTodoItem({
+const CompactTodoItem = React.memo(function CompactTodoItem({
   todo,
   opacity = 1,
 }: {
@@ -47,10 +44,8 @@ function CompactTodoItem({
 }) {
   const router = useRouter();
   const theme = useTheme();
-  const { handleTodoPress, completingIds } = useTodoEditingContext();
-
   const key = getTodoKey(todo);
-  const isCompleting = completingIds.has(key);
+  const { handleTodoPress, isCompleting } = useTodoRowEditing(key);
 
   const handlePress = useCallback(() => {
     router.push({
@@ -101,11 +96,13 @@ function CompactTodoItem({
       </View>
     </Pressable>
   );
-}
+});
+
+const EMPTY_DONE_STATES: readonly string[] = [];
 
 export function DayScheduleView({
   entries,
-  doneStates = [],
+  doneStates = EMPTY_DONE_STATES as string[],
   startHour = 0,
   endHour = 24,
   hourHeight = 60,
@@ -113,6 +110,7 @@ export function DayScheduleView({
   onRefresh,
 }: DayScheduleViewProps) {
   const theme = useTheme();
+  const doneStatesSet = toDoneStatesSet(doneStates);
 
   // Separate entries by timed/untimed
   // Timed entries include: scheduled/deadline times, or completion time for completed items
@@ -120,10 +118,8 @@ export function DayScheduleView({
     const timed: TimedEntry[] = [];
     const untimed: (Todo & { completedAt?: string | null })[] = [];
 
-    const isCompleted = (entry: Todo & { completedAt?: string | null }) =>
-      entry.completedAt || doneStates.includes(entry.todo);
-
-    entries.forEach((entry) => {
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
       // First try scheduled/deadline time
       let time = getTimeFromEntry(entry);
 
@@ -141,63 +137,18 @@ export function DayScheduleView({
       if (time) {
         const totalMinutes = time.hours * 60 + time.minutes;
         timed.push({ entry, time, totalMinutes });
-      } else if (!isCompleted(entry)) {
+      } else if (!entry.completedAt && !doneStatesSet.has(entry.todo)) {
         // Only untimed active items go to the "All Day" section
         untimed.push(entry);
       }
       // Completed untimed items with no completion time are excluded from schedule view
-    });
-
-    // Sort timed entries by time
-    timed.sort((a, b) => a.totalMinutes - b.totalMinutes);
-
-    // Assign columns for overlapping items
-    // Items are considered overlapping if they're within 30 minutes of each other
-    const OVERLAP_THRESHOLD = 30; // minutes
-    const positioned: PositionedEntry[] = [];
-
-    for (const item of timed) {
-      // Find overlapping items already positioned
-      const overlapping = positioned.filter(
-        (p) => Math.abs(p.totalMinutes - item.totalMinutes) < OVERLAP_THRESHOLD,
-      );
-
-      if (overlapping.length === 0) {
-        positioned.push({ ...item, column: 0, totalColumns: 1 });
-      } else {
-        // Find the first available column
-        const usedColumns = new Set(overlapping.map((p) => p.column));
-        let column = 0;
-        while (usedColumns.has(column)) column++;
-
-        const newTotalColumns = Math.max(
-          column + 1,
-          ...overlapping.map((p) => p.totalColumns),
-        );
-
-        // Update all overlapping items with new total columns
-        overlapping.forEach((p) => {
-          p.totalColumns = newTotalColumns;
-        });
-
-        positioned.push({ ...item, column, totalColumns: newTotalColumns });
-      }
     }
 
-    // Second pass: update totalColumns for all items in each overlap group
-    for (let i = 0; i < positioned.length; i++) {
-      const item = positioned[i];
-      const overlapping = positioned.filter(
-        (p) => Math.abs(p.totalMinutes - item.totalMinutes) < OVERLAP_THRESHOLD,
-      );
-      const maxColumns = Math.max(...overlapping.map((p) => p.totalColumns));
-      overlapping.forEach((p) => {
-        p.totalColumns = maxColumns;
-      });
-    }
-
-    return { positionedEntries: positioned, untimedEntries: untimed };
-  }, [entries, doneStates]);
+    return {
+      positionedEntries: assignTimelineColumns(timed),
+      untimedEntries: untimed,
+    };
+  }, [entries, doneStatesSet]);
 
   const totalHours = endHour - startHour;
   const totalHeight = totalHours * hourHeight;
@@ -298,8 +249,9 @@ export function DayScheduleView({
           const position = getPositionForTime(time.hours, time.minutes);
           const widthPercent = 100 / totalColumns;
           const leftPercent = (column / totalColumns) * 100;
-          const isCompleted =
-            entry.completedAt || doneStates.includes(entry.todo);
+          const isCompleted = Boolean(
+            entry.completedAt || doneStatesSet.has(entry.todo),
+          );
 
           return (
             <View
