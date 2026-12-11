@@ -14,16 +14,21 @@ export interface SnackbarState {
   isError: boolean;
 }
 
-interface SnackbarContextValue {
-  snackbar: SnackbarState;
+interface SnackbarActionsValue {
   showSnackbar: (message: string, options?: { isError?: boolean }) => void;
   dismissSnackbar: () => void;
 }
 
-const SnackbarContext = createContext<SnackbarContextValue | null>(null);
+const SnackbarStateContext = createContext<SnackbarState | null>(null);
+const SnackbarActionsContext = createContext<SnackbarActionsValue | null>(null);
 
-export function useSnackbar(): SnackbarContextValue {
-  const context = useContext(SnackbarContext);
+/**
+ * Returns stable snackbar action callbacks (`showSnackbar`, `dismissSnackbar`).
+ * Separated from snackbar visibility state so callers do not re-render when
+ * toasts appear or dismiss.
+ */
+export function useSnackbar(): SnackbarActionsValue {
+  const context = useContext(SnackbarActionsContext);
   if (!context) {
     throw new Error("useSnackbar must be used within a SnackbarProvider");
   }
@@ -49,18 +54,20 @@ export function SnackbarProvider({ children }: { children: ReactNode }) {
   );
 
   const dismissSnackbar = useCallback(() => {
-    setSnackbar((prev) => ({ ...prev, visible: false }));
+    setSnackbar((prev) => (prev.visible ? { ...prev, visible: false } : prev));
   }, []);
 
-  const value = useMemo(
-    () => ({ snackbar, showSnackbar, dismissSnackbar }),
-    [snackbar, showSnackbar, dismissSnackbar],
+  const actions = useMemo<SnackbarActionsValue>(
+    () => ({ showSnackbar, dismissSnackbar }),
+    [showSnackbar, dismissSnackbar],
   );
 
   return (
-    <SnackbarContext.Provider value={value}>
-      {children}
-    </SnackbarContext.Provider>
+    <SnackbarActionsContext.Provider value={actions}>
+      <SnackbarStateContext.Provider value={snackbar}>
+        {children}
+      </SnackbarStateContext.Provider>
+    </SnackbarActionsContext.Provider>
   );
 }
 
@@ -70,7 +77,12 @@ export function SnackbarProvider({ children }: { children: ReactNode }) {
  */
 export function AppSnackbar() {
   const theme = useTheme();
-  const { snackbar, dismissSnackbar } = useSnackbar();
+  const snackbar = useContext(SnackbarStateContext);
+  const { dismissSnackbar } = useSnackbar();
+
+  if (!snackbar) {
+    throw new Error("AppSnackbar must be used within a SnackbarProvider");
+  }
 
   return (
     <Snackbar
