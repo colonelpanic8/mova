@@ -1,7 +1,10 @@
 package com.colonelpanic.mova.wear
 
 import android.content.ComponentName
+import android.os.Handler
+import android.os.Looper
 import androidx.wear.protolayout.ActionBuilders
+import androidx.wear.protolayout.DeviceParametersBuilders.DeviceParameters
 import androidx.wear.protolayout.DimensionBuilders.dp
 import androidx.wear.protolayout.DimensionBuilders.expand
 import androidx.wear.protolayout.LayoutElementBuilders.Column
@@ -11,8 +14,9 @@ import androidx.wear.protolayout.ResourceBuilders.AndroidImageResourceByResId
 import androidx.wear.protolayout.ResourceBuilders.ImageResource
 import androidx.wear.protolayout.ResourceBuilders.Resources
 import androidx.wear.protolayout.TimelineBuilders.Timeline
+import androidx.wear.protolayout.material3.ButtonColors
 import androidx.wear.protolayout.material3.ColorScheme
-import androidx.wear.protolayout.material3.Typography.BODY_MEDIUM
+import androidx.wear.protolayout.material3.Typography.BODY_SMALL
 import androidx.wear.protolayout.material3.buttonGroup
 import androidx.wear.protolayout.material3.icon
 import androidx.wear.protolayout.material3.iconButton
@@ -31,35 +35,84 @@ import androidx.wear.tiles.TileBuilders.Tile
 import androidx.wear.tiles.TileService
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import java.util.concurrent.Executors
 
 /**
- * Swipe-accessible Wear OS Tile for Mova's fastest watch workflow.
- *
- * Tiles cannot host text or speech input themselves, so the mic edge button
- * opens [VoiceCaptureActivity], which immediately launches the watch's speech
- * recognizer and then submits (or queues) the captured todo.
- *
- * Capture owns the edge button because it is the point of the tile; the
- * assistant and pin shortcuts sit in the main slot. The bottom slot only
- * gives non-edge-button content 48% of the screen width
- * (`BOTTOM_SLOT_OTHER_MARGIN_SIDE_PERCENTAGE`), which is too narrow for a row
- * of minimum-tap-target buttons — they overflow and get clipped off-screen.
+ * Voice capture occupies the edge button. Pin and Sync share the main slot:
+ * primaryLayout gives non-edge-button content in the bottom slot only 48% of
+ * the screen width, too narrow for two minimum tap targets.
  */
 class QuickCaptureTileService : TileService() {
   override fun onTileRequest(
     requestParams: RequestBuilders.TileRequest,
   ): ListenableFuture<Tile> {
-    val pendingCount = MovaWearStorage.getPendingTodos(this).size
     val configured = MovaWearStorage.getCredentials(this) != null
-    val message = when {
+    if (configured && requestParams.currentState.lastClickableId == SYNC_CLICK_ID) {
+      syncPendingTodos()
+    }
+    return Futures.immediateFuture(buildTile(requestParams.deviceConfiguration, configured))
+  }
+
+  private fun syncPendingTodos() {
+    if (syncing) return
+    syncing = true
+    lastSyncResult = null
+
+    // Return the tile immediately even when several capture requests are queued.
+    val context = applicationContext
+    syncExecutor.execute {
+      val result = PendingTodoSyncer.flush(context, notifyTile = false)
+      mainHandler.post {
+        syncing = false
+        lastSyncResult = result
+        val updater = getUpdater(context)
+        updater.requestUpdate(QuickCaptureTileService::class.java)
+        if (result.errorMessage == null) {
+          mainHandler.postDelayed({
+            if (lastSyncResult === result) {
+              lastSyncResult = null
+              updater.requestUpdate(QuickCaptureTileService::class.java)
+            }
+          }, SYNC_CONFIRMATION_MS)
+        }
+      }
+    }
+  }
+
+  private fun buildTile(
+    deviceConfiguration: DeviceParameters,
+    configured: Boolean,
+  ): Tile {
+    val pendingCount = MovaWearStorage.getPendingTodos(this).size
+    val hasPending = configured && pendingCount > 0
+    val syncResult = lastSyncResult?.takeIf {
+      configured && (it.errorMessage == null || hasPending)
+    }
+    val title = when {
+      configured && syncing -> "Syncing…"
+      syncResult?.errorMessage != null -> syncResult.errorMessage
+      syncResult == null -> "Mova"
+      syncResult.syncedCount > 0 -> "Synced ✓"
+      else -> "Up to date ✓"
+    }
+    val titleColor = when {
+      syncResult?.errorMessage != null -> warning
+      syncResult != null -> MOVA_COLOR_SCHEME.primary
+      else -> MOVA_COLOR_SCHEME.onSurface
+    }
+    val caption = when {
       !configured -> "Open phone to sync"
-      pendingCount > 0 -> "$pendingCount queued · tap to sync"
+      hasPending -> "$pendingCount queued"
       else -> "Add a todo"
     }
+    val secondaryColors = ButtonColors(
+      containerColor = MOVA_COLOR_SCHEME.secondaryContainer,
+      iconColor = MOVA_COLOR_SCHEME.onSecondaryContainer,
+    )
 
     val layout = materialScope(
       context = this,
-      deviceConfiguration = requestParams.deviceConfiguration,
+      deviceConfiguration = deviceConfiguration,
       allowDynamicTheme = false,
       defaultColorScheme = MOVA_COLOR_SCHEME,
     ) {
@@ -72,15 +125,6 @@ class QuickCaptureTileService : TileService() {
         ),
         id = "voice-capture",
       )
-      val assistantAction = clickable(
-        action = ActionBuilders.launchAction(
-          ComponentName(
-            this@QuickCaptureTileService,
-            AssistantVoiceActivity::class.java,
-          ),
-        ),
-        id = "assistant-voice",
-      )
       val pinAction = clickable(
         action = ActionBuilders.launchAction(
           ComponentName(
@@ -90,14 +134,26 @@ class QuickCaptureTileService : TileService() {
         ),
         id = "pin-arm",
       )
+      val openAppAction = ActionBuilders.launchAction(
+        ComponentName(
+          this@QuickCaptureTileService,
+          MainActivity::class.java,
+        ),
+      )
+      val syncAction = if (configured) {
+        clickable(ActionBuilders.LoadAction.Builder().build(), id = SYNC_CLICK_ID)
+      } else {
+        clickable(openAppAction, id = "sync-open-app")
+      }
 
       primaryLayout(
         titleSlot = {
-          // The default slot color ignores defaultColorScheme, so pin the
-          // brand palette explicitly.
           text(
-            "Mova".layoutString,
-            color = 0xFFF6F8FA.toInt().argb,
+            title.layoutString,
+            typography = BODY_SMALL,
+            color = titleColor,
+            maxLines = 1,
+            modifier = LayoutModifier.clickable(clickable(openAppAction, id = "open-app")),
           )
         },
         mainSlot = {
@@ -106,31 +162,42 @@ class QuickCaptureTileService : TileService() {
             .setHorizontalAlignment(HORIZONTAL_ALIGN_CENTER)
             .addContent(
               text(
-                message.layoutString,
-                typography = BODY_MEDIUM,
-                color = 0xFFB9C2CA.toInt().argb,
-                maxLines = 2,
+                caption.layoutString,
+                typography = BODY_SMALL,
+                color = if (hasPending) warning else MOVA_COLOR_SCHEME.onSurfaceVariant,
+                maxLines = 1,
               ),
             )
-            .addContent(Spacer.Builder().setHeight(dp(8f)).build())
+            .addContent(Spacer.Builder().setHeight(dp(4f)).build())
             .addContent(
-              buttonGroup(height = dp(SECONDARY_BUTTON_HEIGHT_DP)) {
-                buttonGroupItem {
-                  iconButton(
-                    onClick = assistantAction,
-                    modifier = LayoutModifier.contentDescription("Ask Mova by voice"),
-                    width = expand(),
-                    height = expand(),
-                    iconContent = { icon(protoLayoutResourceId = ASSISTANT_ICON_ID) },
-                  )
-                }
+              buttonGroup(height = dp(48f)) {
                 buttonGroupItem {
                   iconButton(
                     onClick = pinAction,
                     modifier = LayoutModifier.contentDescription("Pin a reminder"),
                     width = expand(),
                     height = expand(),
+                    colors = secondaryColors,
                     iconContent = { icon(protoLayoutResourceId = PIN_ICON_ID) },
+                  )
+                }
+                buttonGroupItem {
+                  iconButton(
+                    onClick = syncAction,
+                    modifier = LayoutModifier.contentDescription(
+                      if (configured) "Sync queued todos" else "Open Mova to sync settings",
+                    ),
+                    width = expand(),
+                    height = expand(),
+                    colors = if (hasPending) {
+                      ButtonColors(
+                        containerColor = warning,
+                        iconColor = MOVA_COLOR_SCHEME.onPrimary,
+                      )
+                    } else {
+                      secondaryColors
+                    },
+                    iconContent = { icon(protoLayoutResourceId = SYNC_ICON_ID) },
                   )
                 }
               },
@@ -140,7 +207,7 @@ class QuickCaptureTileService : TileService() {
         bottomSlot = {
           iconEdgeButton(
             onClick = voiceCaptureAction,
-            modifier = LayoutModifier.contentDescription("Capture a todo by voice"),
+            modifier = LayoutModifier.contentDescription("Add a todo by voice"),
           ) {
             icon(protoLayoutResourceId = MIC_ICON_ID)
           }
@@ -148,12 +215,10 @@ class QuickCaptureTileService : TileService() {
       )
     }
 
-    return Futures.immediateFuture(
-      Tile.Builder()
-        .setResourcesVersion(RESOURCES_VERSION)
-        .setTileTimeline(Timeline.fromLayoutElement(layout))
-        .build(),
-    )
+    return Tile.Builder()
+      .setResourcesVersion(RESOURCES_VERSION)
+      .setTileTimeline(Timeline.fromLayoutElement(layout))
+      .build()
   }
 
   override fun onTileResourcesRequest(
@@ -173,16 +238,6 @@ class QuickCaptureTileService : TileService() {
             .build(),
         )
         .addIdToImageMapping(
-          ASSISTANT_ICON_ID,
-          ImageResource.Builder()
-            .setAndroidResourceByResId(
-              AndroidImageResourceByResId.Builder()
-                .setResourceId(R.drawable.ic_auto_awesome)
-                .build(),
-            )
-            .build(),
-        )
-        .addIdToImageMapping(
           PIN_ICON_ID,
           ImageResource.Builder()
             .setAndroidResourceByResId(
@@ -192,15 +247,32 @@ class QuickCaptureTileService : TileService() {
             )
             .build(),
         )
+        .addIdToImageMapping(
+          SYNC_ICON_ID,
+          ImageResource.Builder()
+            .setAndroidResourceByResId(
+              AndroidImageResourceByResId.Builder()
+                .setResourceId(R.drawable.ic_sync)
+                .build(),
+            )
+            .build(),
+        )
         .build(),
     )
 
   private companion object {
-    const val RESOURCES_VERSION = "4"
+    const val RESOURCES_VERSION = "5"
     const val MIC_ICON_ID = "mic"
-    const val ASSISTANT_ICON_ID = "assistant"
     const val PIN_ICON_ID = "pin"
-    const val SECONDARY_BUTTON_HEIGHT_DP = 52f
+    const val SYNC_ICON_ID = "sync"
+    const val SYNC_CLICK_ID = "sync-pending"
+    const val SYNC_CONFIRMATION_MS = 4_000L
+
+    private val warning = 0xFFF2B85C.toInt().argb
+    private val syncExecutor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var syncing = false
+    private var lastSyncResult: PendingSyncResult? = null
 
     // Teal-on-dark brand palette matching the watch app (see res/values/colors.xml).
     private val MOVA_COLOR_SCHEME = ColorScheme(

@@ -126,39 +126,26 @@ class VoiceCaptureActivity : Activity() {
       return
     }
 
+    val context = applicationContext
     Thread {
       val result = CaptureClient.capture(credentials, text)
-      if (result.success) {
-        flushPending(credentials)
+      if (!result.success) {
+        MovaWearStorage.queueTodo(context, text)
+        requestTileUpdate()
       }
       runOnUiThread {
-        requestTileUpdate()
         if (result.success) {
           showSuccess(text)
           finishAfter(SUCCESS_DISMISS_MS)
         } else {
-          MovaWearStorage.queueTodo(this, text)
           showQueued()
           finishAfter(QUEUED_DISMISS_MS)
         }
       }
-    }.start()
-  }
-
-  /**
-   * Opportunistically drains the pending queue while the connection is warm.
-   * Mirrors [MainActivity]'s retry loop: stop on the first failure so we never
-   * drop a todo.
-   */
-  private fun flushPending(credentials: WearCredentials) {
-    for (todo in MovaWearStorage.getPendingTodos(this)) {
-      val result = CaptureClient.capture(credentials, todo.text)
       if (result.success) {
-        MovaWearStorage.removePendingTodo(this, todo.timestamp)
-      } else {
-        return
+        PendingTodoSyncer.flush(context)
       }
-    }
+    }.start()
   }
 
   private fun showCapturing() {

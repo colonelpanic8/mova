@@ -20,14 +20,12 @@ import androidx.wear.tiles.TileService
 import com.google.android.gms.wearable.DataClient
 import com.google.android.gms.wearable.DataEvent
 import com.google.android.gms.wearable.DataEventBuffer
-import com.google.android.gms.wearable.DataMap
 import com.google.android.gms.wearable.DataMapItem
 import com.google.android.gms.wearable.Wearable
 
 class MainActivity : Activity(), DataClient.OnDataChangedListener {
   private lateinit var titleInput: EditText
   private lateinit var micButton: ImageButton
-  private lateinit var assistantButton: ImageButton
   private lateinit var sendButton: ImageButton
   private lateinit var agendaChip: LinearLayout
   private lateinit var syncChip: LinearLayout
@@ -39,6 +37,7 @@ class MainActivity : Activity(), DataClient.OnDataChangedListener {
   private lateinit var customViewHeading: TextView
   private lateinit var customViewList: LinearLayout
   private var customViewRequestId = 0
+  private var busy = false
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -49,9 +48,6 @@ class MainActivity : Activity(), DataClient.OnDataChangedListener {
     }
     micButton.setOnClickListener {
       launchVoiceCapture()
-    }
-    assistantButton.setOnClickListener {
-      startActivity(Intent(this, AssistantVoiceActivity::class.java))
     }
     sendButton.setOnClickListener {
       submitCurrentText()
@@ -73,7 +69,6 @@ class MainActivity : Activity(), DataClient.OnDataChangedListener {
     super.onResume()
     Wearable.getDataClient(this).addListener(this)
     refreshStatus()
-    refreshCustomView()
     syncConfigFromDataLayer()
   }
 
@@ -151,26 +146,6 @@ class MainActivity : Activity(), DataClient.OnDataChangedListener {
       stateListAnimator = null
       contentDescription = getString(R.string.mic_button_description)
     }
-    assistantButton = ImageButton(this).apply {
-      background = getDrawable(R.drawable.bg_icon_primary)
-      setImageResource(R.drawable.ic_auto_awesome)
-      scaleType = ImageView.ScaleType.CENTER_INSIDE
-      stateListAnimator = null
-      contentDescription = getString(R.string.assistant_button_description)
-    }
-
-    val voiceActionRow = LinearLayout(this).apply {
-      orientation = LinearLayout.HORIZONTAL
-      gravity = Gravity.CENTER
-    }
-    voiceActionRow.addView(
-      micButton,
-      LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginEnd = dp(6) },
-    )
-    voiceActionRow.addView(
-      assistantButton,
-      LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginStart = dp(6) },
-    )
 
     val inputRow = LinearLayout(this).apply {
       orientation = LinearLayout.HORIZONTAL
@@ -213,18 +188,19 @@ class MainActivity : Activity(), DataClient.OnDataChangedListener {
     syncChip = LinearLayout(this).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
-      background = getDrawable(R.drawable.bg_chip)
-      setPadding(dp(14), dp(6), dp(16), dp(6))
+      background = getDrawable(R.drawable.bg_chip_warn)
+      setPadding(dp(14), dp(8), dp(16), dp(8))
       isClickable = true
       visibility = View.GONE
     }
     val syncChipIcon = ImageView(this).apply {
       setImageResource(R.drawable.ic_sync)
+      setColorFilter(getColor(R.color.on_primary))
     }
     syncChipLabel = TextView(this).apply {
       textSize = 12f
       isAllCaps = false
-      setTextColor(getColor(R.color.text_secondary))
+      setTextColor(getColor(R.color.on_primary))
     }
     syncChip.addView(syncChipIcon, LinearLayout.LayoutParams(dp(16), dp(16)))
     syncChip.addView(
@@ -254,6 +230,14 @@ class MainActivity : Activity(), DataClient.OnDataChangedListener {
     content.addView(heading, matchWrap())
     content.addView(statusText, matchWrap())
     content.addView(
+      syncChip,
+      wrap(
+        LinearLayout.LayoutParams.WRAP_CONTENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT,
+        bottomMargin = dp(10),
+      ),
+    )
+    content.addView(
       agendaChip,
       wrap(
         LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -261,16 +245,8 @@ class MainActivity : Activity(), DataClient.OnDataChangedListener {
         bottomMargin = dp(12),
       ),
     )
-    content.addView(voiceActionRow, matchWrap())
+    content.addView(micButton, LinearLayout.LayoutParams(dp(56), dp(56)))
     content.addView(inputRow, matchWrap(topMargin = dp(12), fixedHeight = dp(44)))
-    content.addView(
-      syncChip,
-      wrap(
-        LinearLayout.LayoutParams.WRAP_CONTENT,
-        LinearLayout.LayoutParams.WRAP_CONTENT,
-        topMargin = dp(10),
-      ),
-    )
     content.addView(pendingSection, matchWrap(topMargin = dp(16)))
     content.addView(customViewHeading, matchWrap(topMargin = dp(14)))
     content.addView(customViewList, matchWrap(bottomMargin = dp(4)))
@@ -319,6 +295,7 @@ class MainActivity : Activity(), DataClient.OnDataChangedListener {
   }
 
   private fun submitCurrentText() {
+    if (busy) return
     val text = titleInput.text.toString().trim()
     if (text.isBlank()) {
       setStatus("Enter a todo")
@@ -351,8 +328,8 @@ class MainActivity : Activity(), DataClient.OnDataChangedListener {
   }
 
   private fun processPendingTodos(successPrefix: String? = null) {
-    val credentials = MovaWearStorage.getCredentials(this)
-    if (credentials == null) {
+    if (busy) return
+    if (MovaWearStorage.getCredentials(this) == null) {
       refreshStatus("Open Mova on phone to sync settings")
       return
     }
@@ -364,33 +341,28 @@ class MainActivity : Activity(), DataClient.OnDataChangedListener {
       return
     }
 
-    setBusy(true, "Retrying ${pending.size} queued")
+    setBusy(true, "Syncing ${pending.size} queued...")
     Thread {
-      var captured = 0
-      for (todo in pending) {
-        val result = CaptureClient.capture(credentials, todo.text)
-        if (result.success) {
-          MovaWearStorage.removePendingTodo(this, todo.timestamp)
-          captured += 1
-        } else {
-          runOnUiThread {
-            setBusy(false)
-            refreshStatus("Retried $captured; ${result.message}")
-          }
-          return@Thread
-        }
-      }
-
+      val result = PendingTodoSyncer.flush(this, notifyTile = false)
       runOnUiThread {
         setBusy(false)
-        refreshStatus(
-          when {
-            successPrefix != null && captured > 0 -> "$successPrefix; synced $captured queued"
-            successPrefix != null -> successPrefix
-            else -> "Synced $captured queued"
-          },
-        )
-        refreshCustomView()
+        val message = when {
+          result.errorMessage != null && result.syncedCount > 0 ->
+            "Synced ${result.syncedCount}; ${result.errorMessage}"
+          result.errorMessage != null ->
+            "Sync failed: ${result.errorMessage}"
+          successPrefix != null && result.syncedCount > 0 ->
+            "$successPrefix; synced ${result.syncedCount} queued"
+          successPrefix != null ->
+            successPrefix
+          result.syncedCount > 0 ->
+            "Synced ${result.syncedCount} queued"
+          else -> null
+        }
+        refreshStatus(message)
+        if (result.syncedCount > 0 || successPrefix != null) {
+          refreshCustomView()
+        }
       }
     }.start()
   }
@@ -398,10 +370,13 @@ class MainActivity : Activity(), DataClient.OnDataChangedListener {
   private fun refreshStatus(prefix: String? = null) {
     TileService.getUpdater(this).requestUpdate(QuickCaptureTileService::class.java)
     val configured = MovaWearStorage.getCredentials(this) != null
-    val pendingCount = MovaWearStorage.getPendingTodos(this).size
+    val pending = MovaWearStorage.getPendingTodos(this)
+    val pendingCount = pending.size
     val configText = if (configured) "Ready" else "Needs phone sync"
     val queueText = if (pendingCount > 0) " · $pendingCount queued" else ""
-    setStatus(listOfNotNull(prefix, "$configText$queueText").joinToString("\n"))
+    if (!busy) {
+      setStatus(listOfNotNull(prefix, "$configText$queueText").joinToString("\n"))
+    }
 
     if (configured && pendingCount > 0) {
       syncChipLabel.text = "Sync $pendingCount queued"
@@ -410,17 +385,16 @@ class MainActivity : Activity(), DataClient.OnDataChangedListener {
       syncChip.visibility = View.GONE
     }
 
-    refreshPendingList(pendingCount)
+    refreshPendingList(pending)
   }
 
-  private fun refreshPendingList(pendingCount: Int) {
-    if (pendingCount == 0) {
+  private fun refreshPendingList(pending: List<PendingTodo>) {
+    if (pending.isEmpty()) {
       pendingSection.visibility = View.GONE
       pendingList.removeAllViews()
       return
     }
 
-    val pending = MovaWearStorage.getPendingTodos(this)
     pendingSection.visibility = View.VISIBLE
     pendingHeading.text = "Pending · ${pending.size}"
     populateActivityList(
@@ -563,29 +537,19 @@ class MainActivity : Activity(), DataClient.OnDataChangedListener {
   private fun syncConfigFromDataLayer() {
     Wearable.getDataClient(this).dataItems
       .addOnSuccessListener { dataItems ->
-        var configFound = false
         try {
           dataItems
-            .filter { item ->
-              item.uri.path == CONFIG_PATH ||
-                item.uri.path == ASSISTANT_CONFIG_PATH
-            }
+            .filter { item -> item.uri.path == CONFIG_PATH }
             .forEach { item ->
               val dataMap = DataMapItem.fromDataItem(item).dataMap
-              val applied = when (item.uri.path) {
-                CONFIG_PATH -> applyConfig(dataMap)
-                ASSISTANT_CONFIG_PATH -> applyAssistantConfig(dataMap)
-                else -> false
-              }
-              configFound = applied || configFound
+              MovaWearStorage.applyServerConfig(this, dataMap)
             }
         } finally {
           dataItems.release()
         }
-        if (configFound) {
-          handleConfigUpdated()
-        }
+        handleConfigUpdated()
       }
+      .addOnFailureListener { handleConfigUpdated() }
   }
 
   override fun onDataChanged(dataEvents: DataEventBuffer) {
@@ -593,85 +557,37 @@ class MainActivity : Activity(), DataClient.OnDataChangedListener {
     try {
       dataEvents
         .filter { event ->
-          event.type == DataEvent.TYPE_CHANGED &&
-            (
-              event.dataItem.uri.path == CONFIG_PATH ||
-                event.dataItem.uri.path == ASSISTANT_CONFIG_PATH
-              )
+          event.type == DataEvent.TYPE_CHANGED && event.dataItem.uri.path == CONFIG_PATH
         }
         .forEach { event ->
           val dataMap = DataMapItem.fromDataItem(event.dataItem).dataMap
-          val applied = when (event.dataItem.uri.path) {
-            CONFIG_PATH -> applyConfig(dataMap)
-            ASSISTANT_CONFIG_PATH -> applyAssistantConfig(dataMap)
-            else -> false
-          }
-          configChanged = applied || configChanged
+          configChanged = MovaWearStorage.applyServerConfig(this, dataMap) || configChanged
         }
     } finally {
       dataEvents.release()
     }
 
     if (configChanged) {
-      runOnUiThread {
-        handleConfigUpdated()
-      }
+      runOnUiThread { handleConfigUpdated() }
     }
-  }
-
-  private fun applyConfig(dataMap: DataMap): Boolean {
-    if (!dataMap.getBoolean("configured", false)) {
-      MovaWearStorage.clearCredentials(this)
-      return true
-    }
-
-    val apiUrl = dataMap.getString("apiUrl")
-    val username = dataMap.getString("username")
-    val password = dataMap.getString("password")
-    if (apiUrl.isNullOrBlank() || username.isNullOrBlank() || password == null) {
-      return false
-    }
-
-    MovaWearStorage.saveCredentials(
-      this,
-      apiUrl,
-      username,
-      password,
-      dataMap.getString("customViewKey"),
-      dataMap.getString("customViewName"),
-    )
-    return true
-  }
-
-  private fun applyAssistantConfig(dataMap: DataMap): Boolean {
-    if (!dataMap.getBoolean("configured", false)) {
-      MovaWearStorage.clearOpenAiSettings(this)
-      return true
-    }
-    val apiKey = dataMap.getString("apiKey")
-    val model = dataMap.getString("model")
-    if (apiKey.isNullOrBlank() || model.isNullOrBlank()) {
-      return false
-    }
-    MovaWearStorage.saveOpenAiSettings(this, apiKey, model)
-    return true
   }
 
   private fun handleConfigUpdated() {
+    refreshStatus()
+    refreshCustomView()
     if (
+      !busy &&
       MovaWearStorage.getCredentials(this) != null &&
       MovaWearStorage.getPendingTodos(this).isNotEmpty()
     ) {
       processPendingTodos()
-    } else {
-      refreshStatus()
-      refreshCustomView()
     }
   }
 
   private fun setBusy(isBusy: Boolean, status: String? = null) {
+    busy = isBusy
     val alpha = if (isBusy) 0.5f else 1f
-    for (control in listOf(titleInput, micButton, assistantButton, sendButton, syncChip)) {
+    for (control in listOf(titleInput, micButton, sendButton, syncChip)) {
       control.isEnabled = !isBusy
       control.alpha = alpha
     }

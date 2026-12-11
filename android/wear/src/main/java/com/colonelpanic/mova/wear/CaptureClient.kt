@@ -1,10 +1,13 @@
 package com.colonelpanic.mova.wear
 
 import android.util.Base64
+import android.util.Log
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+
+private const val TAG = "CaptureClient"
 
 data class CaptureResult(
   val success: Boolean,
@@ -27,7 +30,7 @@ object CaptureClient {
   fun capture(credentials: WearCredentials, text: String): CaptureResult {
     val connection = try {
       URL("${credentials.apiUrl}/capture").openConnection() as HttpURLConnection
-    } catch (error: Exception) {
+    } catch (_: Exception) {
       return CaptureResult(false, "Invalid server URL")
     }
 
@@ -53,10 +56,17 @@ object CaptureClient {
 
       when (val responseCode = connection.responseCode) {
         in 200..299 -> CaptureResult(true, "Captured")
-        401 -> CaptureResult(false, "Authentication failed")
-        else -> CaptureResult(false, "Server error $responseCode")
+        401 -> {
+          Log.w(TAG, "Capture failed with HTTP 401")
+          CaptureResult(false, "Authentication failed")
+        }
+        else -> {
+          Log.w(TAG, "Capture failed with HTTP $responseCode")
+          CaptureResult(false, "Server error $responseCode")
+        }
       }
     } catch (error: Exception) {
+      Log.w(TAG, "Capture failed: ${error.javaClass.simpleName}")
       CaptureResult(false, "Network error")
     } finally {
       connection.disconnect()

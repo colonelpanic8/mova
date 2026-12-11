@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.util.Log
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.google.android.gms.wearable.DataMap
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -17,8 +18,6 @@ private const val KEY_PASSWORD = "mova_password"
 private const val KEY_CUSTOM_VIEW_KEY = "mova_custom_view_key"
 private const val KEY_CUSTOM_VIEW_NAME = "mova_custom_view_name"
 private const val KEY_PENDING_TODOS = "mova_pending_todos"
-private const val KEY_OPENAI_API_KEY = "mova_openai_api_key"
-private const val KEY_OPENAI_MODEL = "mova_openai_model"
 private const val KEY_PIN_PRESETS = "mova_pin_presets"
 
 data class WearCredentials(
@@ -37,18 +36,38 @@ data class WearCustomView(
   val name: String,
 )
 
-data class WearOpenAiSettings(
-  val apiKey: String,
-  val model: String,
-)
-
 data class WearPinPreset(
   val title: String,
   val minutes: Int,
 )
 
 object MovaWearStorage {
-  fun saveCredentials(
+  @Synchronized
+  fun applyServerConfig(context: Context, dataMap: DataMap): Boolean {
+    if (!dataMap.getBoolean("configured", false)) {
+      clearCredentials(context)
+      return true
+    }
+
+    val apiUrl = dataMap.getString("apiUrl")
+    val username = dataMap.getString("username")
+    val password = dataMap.getString("password")
+    if (apiUrl.isNullOrBlank() || username.isNullOrBlank() || password == null) {
+      return false
+    }
+
+    saveCredentials(
+      context,
+      apiUrl,
+      username,
+      password,
+      dataMap.getString("customViewKey"),
+      dataMap.getString("customViewName"),
+    )
+    return true
+  }
+
+  private fun saveCredentials(
     context: Context,
     apiUrl: String,
     username: String,
@@ -75,7 +94,7 @@ object MovaWearStorage {
     editor.apply()
   }
 
-  fun clearCredentials(context: Context) {
+  private fun clearCredentials(context: Context) {
     prefs(context).edit()
       .remove(KEY_API_URL)
       .remove(KEY_USERNAME)
@@ -96,6 +115,7 @@ object MovaWearStorage {
     }
   }
 
+  @Synchronized
   fun getCredentials(context: Context): WearCredentials? {
     val prefs = prefs(context)
     val apiUrl = prefs.getString(KEY_API_URL, null)
@@ -104,35 +124,6 @@ object MovaWearStorage {
 
     return if (!apiUrl.isNullOrBlank() && !username.isNullOrBlank() && password != null) {
       WearCredentials(apiUrl, username, password)
-    } else {
-      null
-    }
-  }
-
-  fun saveOpenAiSettings(
-    context: Context,
-    apiKey: String,
-    model: String,
-  ) {
-    prefs(context).edit()
-      .putString(KEY_OPENAI_API_KEY, apiKey)
-      .putString(KEY_OPENAI_MODEL, model)
-      .apply()
-  }
-
-  fun clearOpenAiSettings(context: Context) {
-    prefs(context).edit()
-      .remove(KEY_OPENAI_API_KEY)
-      .remove(KEY_OPENAI_MODEL)
-      .apply()
-  }
-
-  fun getOpenAiSettings(context: Context): WearOpenAiSettings? {
-    val prefs = prefs(context)
-    val apiKey = prefs.getString(KEY_OPENAI_API_KEY, null)
-    val model = prefs.getString(KEY_OPENAI_MODEL, null)
-    return if (!apiKey.isNullOrBlank() && !model.isNullOrBlank()) {
-      WearOpenAiSettings(apiKey, model)
     } else {
       null
     }
@@ -162,14 +153,20 @@ object MovaWearStorage {
     }
   }
 
+  private val pendingLock = Any()
+
   fun queueTodo(context: Context, text: String) {
-    val pending = getPendingTodos(context).toMutableList()
-    pending.add(PendingTodo(text, System.currentTimeMillis()))
-    savePendingTodos(context, pending)
+    synchronized(pendingLock) {
+      val pending = getPendingTodos(context).toMutableList()
+      pending.add(PendingTodo(text, System.currentTimeMillis()))
+      savePendingTodos(context, pending)
+    }
   }
 
   fun getPendingTodos(context: Context): List<PendingTodo> {
-    val raw = prefs(context).getString(KEY_PENDING_TODOS, null) ?: return emptyList()
+    val raw = synchronized(pendingLock) {
+      prefs(context).getString(KEY_PENDING_TODOS, null)
+    } ?: return emptyList()
     return try {
       val array = JSONArray(raw)
       (0 until array.length()).mapNotNull { index ->
@@ -187,11 +184,13 @@ object MovaWearStorage {
     }
   }
 
-  fun removePendingTodo(context: Context, timestamp: Long) {
-    savePendingTodos(
-      context,
-      getPendingTodos(context).filter { it.timestamp != timestamp },
-    )
+  fun removePendingTodo(context: Context, todo: PendingTodo) {
+    synchronized(pendingLock) {
+      val pending = getPendingTodos(context).toMutableList()
+      if (pending.remove(todo)) {
+        savePendingTodos(context, pending)
+      }
+    }
   }
 
   private fun savePendingTodos(context: Context, todos: List<PendingTodo>) {
