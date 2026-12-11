@@ -23,6 +23,36 @@ export function formatTime(hours: number, minutes: number): string {
   return `${displayHour}:${displayMinutes} ${period}`;
 }
 
+let shortDateTimeFormatter: Intl.DateTimeFormat | null = null;
+let shortDateFormatter: Intl.DateTimeFormat | null = null;
+let timeOnlyFormatter: Intl.DateTimeFormat | null = null;
+
+function getShortDateTimeFormatter() {
+  return (shortDateTimeFormatter ??= new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }));
+}
+
+function getShortDateFormatter() {
+  return (shortDateFormatter ??= new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+  }));
+}
+
+function getTimeOnlyFormatter() {
+  return (timeOnlyFormatter ??= new Intl.DateTimeFormat(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+  }));
+}
+
+const timestampShortCache = new Map<string, string>();
+const MAX_TIMESTAMP_CACHE_ENTRIES = 512;
+
 /**
  * Format a Timestamp for display (short format)
  * Shows "Jan 15" for date-only, "Jan 15, 9:30 AM" for datetime
@@ -31,20 +61,26 @@ export function formatTimestampShort(ts: {
   date: string;
   time?: string;
 }): string {
+  const cacheKey = ts.time ? `${ts.date}|${ts.time}` : ts.date;
+  const cached = timestampShortCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+
   const hasTime = !!ts.time;
   // Parse as local time to avoid timezone shift
   const dateStr = hasTime ? `${ts.date}T${ts.time}:00` : `${ts.date}T00:00:00`;
   const date = new Date(dateStr);
 
-  if (hasTime) {
-    return date.toLocaleString(undefined, {
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
+  const formatted = hasTime
+    ? getShortDateTimeFormatter().format(date)
+    : getShortDateFormatter().format(date);
+
+  if (timestampShortCache.size >= MAX_TIMESTAMP_CACHE_ENTRIES) {
+    timestampShortCache.clear();
   }
-  return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  timestampShortCache.set(cacheKey, formatted);
+  return formatted;
 }
 
 /**
@@ -52,10 +88,7 @@ export function formatTimestampShort(ts: {
  */
 export function formatCompletedAt(dateString: string): string {
   const date = new Date(dateString);
-  return date.toLocaleTimeString(undefined, {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return getTimeOnlyFormatter().format(date);
 }
 
 /**
@@ -74,7 +107,7 @@ export function formatTimeUntil(minutes: number): string {
  * Format a Date object for time-only display
  */
 export function formatTimeFromDate(date: Date): string {
-  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return getTimeOnlyFormatter().format(date);
 }
 
 /**

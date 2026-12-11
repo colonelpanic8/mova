@@ -3,6 +3,93 @@
  * Consolidates date formatting functions used throughout the app
  */
 
+// Lazily instantiated Intl.DateTimeFormat singletons. Creating a new formatter
+// per call (what Date.prototype.toLocale*String does internally) is expensive
+// on Hermes/Android ICU when rendering long lists.
+let dateWithTimeFormatter: Intl.DateTimeFormat | null = null;
+let dateCompactFormatter: Intl.DateTimeFormat | null = null;
+let dateShortFormatter: Intl.DateTimeFormat | null = null;
+let dateLongFormatter: Intl.DateTimeFormat | null = null;
+let monthDayFormatter: Intl.DateTimeFormat | null = null;
+let multiDayHeaderFormatter: Intl.DateTimeFormat | null = null;
+
+function getDateWithTimeFormatter() {
+  return (dateWithTimeFormatter ??= new Intl.DateTimeFormat(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }));
+}
+
+function getDateCompactFormatter() {
+  return (dateCompactFormatter ??= new Intl.DateTimeFormat(undefined, {
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+  }));
+}
+
+function getDateShortFormatter() {
+  return (dateShortFormatter ??= new Intl.DateTimeFormat(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  }));
+}
+
+function getDateLongFormatter() {
+  return (dateLongFormatter ??= new Intl.DateTimeFormat(undefined, {
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+  }));
+}
+
+function getMonthDayFormatter() {
+  return (monthDayFormatter ??= new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+  }));
+}
+
+function getMultiDayHeaderFormatter() {
+  return (multiDayHeaderFormatter ??= new Intl.DateTimeFormat(undefined, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  }));
+}
+
+const multiDayHeaderCache = new Map<string, string>();
+const MAX_DATE_CACHE_ENTRIES = 256;
+
+// Cached local YYYY-MM-DD for the current calendar day. Bounds check ensures
+// automatic invalidation at midnight and under mocked/shifted clocks.
+let cachedDayStartMs = 0;
+let cachedDayEndMs = 0;
+let cachedTodayString = "";
+
+/**
+ * Return today's local date as YYYY-MM-DD, reusing the formatted value for
+ * the duration of the current local day.
+ */
+export function getTodayDateString(): string {
+  const nowMs = Date.now();
+  if (nowMs >= cachedDayStartMs && nowMs < cachedDayEndMs) {
+    return cachedTodayString;
+  }
+  const now = new Date(nowMs);
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  cachedDayStartMs = start.getTime();
+  cachedDayEndMs = end.getTime();
+  cachedTodayString = formatLocalDate(now);
+  return cachedTodayString;
+}
+
 /**
  * Format a Date to YYYY-MM-DD using local time (not UTC).
  * This avoids off-by-one errors that occur when using toISOString().
@@ -54,31 +141,17 @@ export function formatDateForDisplay(
 
   if (hasTime) {
     const date = new Date(dateString);
-    return date.toLocaleString(undefined, {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
+    return getDateWithTimeFormatter().format(date);
   }
 
   // Parse date-only strings as local time to avoid timezone shift
   const date = new Date(dateString + "T00:00:00");
 
   if (compact) {
-    return date.toLocaleDateString(undefined, {
-      year: "numeric",
-      month: "numeric",
-      day: "numeric",
-    });
+    return getDateCompactFormatter().format(date);
   }
 
-  return date.toLocaleDateString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  });
+  return getDateShortFormatter().format(date);
 }
 
 /**
@@ -86,41 +159,34 @@ export function formatDateForDisplay(
  */
 export function formatDateLong(dateString: string): string {
   const date = new Date(dateString + "T00:00:00");
-  return date.toLocaleDateString(undefined, {
-    weekday: "long",
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-  });
+  return getDateLongFormatter().format(date);
 }
 
 /**
  * Format a date range for display (e.g. "Jun 15 - Jun 21").
  */
 export function formatDateRange(startDate: string, endDate: string): string {
+  const formatter = getMonthDayFormatter();
   const start = new Date(startDate + "T00:00:00");
   const end = new Date(endDate + "T00:00:00");
-  const startStr = start.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-  });
-  const endStr = end.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-  });
-  return `${startStr} - ${endStr}`;
+  return `${formatter.format(start)} - ${formatter.format(end)}`;
 }
 
 /**
  * Format a date for multi-day view section headers (e.g. "Sat, Jun 15").
  */
 export function formatMultiDayHeader(dateString: string): string {
+  const cached = multiDayHeaderCache.get(dateString);
+  if (cached !== undefined) {
+    return cached;
+  }
   const date = new Date(dateString + "T00:00:00");
-  return date.toLocaleDateString(undefined, {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-  });
+  const formatted = getMultiDayHeaderFormatter().format(date);
+  if (multiDayHeaderCache.size >= MAX_DATE_CACHE_ENTRIES) {
+    multiDayHeaderCache.clear();
+  }
+  multiDayHeaderCache.set(dateString, formatted);
+  return formatted;
 }
 
 /**

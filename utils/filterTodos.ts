@@ -1,12 +1,14 @@
 import { DateRange, FilterState } from "@/context/FilterContext";
 import { Todo } from "@/services/api";
+import { formatLocalDate, getTodayDateString } from "@/utils/dateFormatting";
 import { isHabitTodo } from "@/utils/habits";
 
-function formatDateForComparison(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
+interface CompiledDateFilter {
+  mode: "exact" | "before" | "range";
+  exact?: string;
+  before?: string;
+  start?: string | null;
+  end?: string | null;
 }
 
 function getStartOfWeek(date: Date): Date {
@@ -27,51 +29,62 @@ function getEndOfWeek(date: Date): Date {
   return d;
 }
 
-function matchesDateRange(todo: Todo, dateRange: DateRange): boolean {
-  if (!dateRange) return true;
-
-  const scheduledDate = todo.scheduled?.date || null;
-  const deadlineDate = todo.deadline?.date || null;
-  const todoDate = scheduledDate || deadlineDate;
-
-  if (!todoDate) {
-    // No date on the todo - only show if filtering for "overdue"
-    return false;
-  }
-
-  const today = formatDateForComparison(new Date());
+function compileDateRange(dateRange: DateRange): CompiledDateFilter | null {
+  if (!dateRange) return null;
 
   if (dateRange === "today") {
-    return todoDate === today;
+    return { mode: "exact", exact: getTodayDateString() };
   }
 
   if (dateRange === "overdue") {
-    return todoDate < today;
+    return { mode: "before", before: getTodayDateString() };
   }
 
   if (dateRange === "week") {
     const now = new Date();
-    const startOfWeek = formatDateForComparison(getStartOfWeek(now));
-    const endOfWeek = formatDateForComparison(getEndOfWeek(now));
-    return todoDate >= startOfWeek && todoDate <= endOfWeek;
+    return {
+      mode: "range",
+      start: formatLocalDate(getStartOfWeek(now)),
+      end: formatLocalDate(getEndOfWeek(now)),
+    };
   }
 
-  // Custom date range
-  if (typeof dateRange === "object" && dateRange !== null) {
+  if (typeof dateRange === "object") {
     const { start, end } = dateRange;
-    if (start && end) {
-      const startStr = formatDateForComparison(start);
-      const endStr = formatDateForComparison(end);
-      return todoDate >= startStr && todoDate <= endStr;
-    }
-    if (start) {
-      return todoDate >= formatDateForComparison(start);
-    }
-    if (end) {
-      return todoDate <= formatDateForComparison(end);
-    }
+    if (!start && !end) return null;
+    return {
+      mode: "range",
+      start: start ? formatLocalDate(start) : null,
+      end: end ? formatLocalDate(end) : null,
+    };
   }
 
+  return null;
+}
+
+function matchesCompiledDateRange(
+  todo: Todo,
+  compiled: CompiledDateFilter,
+): boolean {
+  const todoDate = todo.scheduled?.date || todo.deadline?.date || null;
+  if (!todoDate) {
+    return false;
+  }
+
+  if (compiled.mode === "exact") {
+    return todoDate === compiled.exact;
+  }
+
+  if (compiled.mode === "before") {
+    return todoDate < compiled.before!;
+  }
+
+  if (compiled.start && todoDate < compiled.start) {
+    return false;
+  }
+  if (compiled.end && todoDate > compiled.end) {
+    return false;
+  }
   return true;
 }
 
@@ -79,74 +92,110 @@ export function filterTodos<T extends Todo>(
   todos: T[],
   filters: FilterState,
 ): T[] {
-  // If no filters active, return all todos
-  const hasActiveFilters =
-    filters.tags.include.length > 0 ||
-    filters.tags.exclude.length > 0 ||
-    filters.states.length > 0 ||
-    filters.priorities.length > 0 ||
-    filters.dateRange !== null ||
-    filters.files.length > 0 ||
-    filters.categories.length > 0 ||
-    !filters.showHabits;
+  // If no filters active, return all todos unchanged
+  const hasIncludeTags = filters.tags.include.length > 0;
+  const hasExcludeTags = filters.tags.exclude.length > 0;
+  const hasStates = filters.states.length > 0;
+  const hasPriorities = filters.priorities.length > 0;
+  const hasDateRange = filters.dateRange !== null;
+  const hasFiles = filters.files.length > 0;
+  const hasCategories = filters.categories.length > 0;
+  const hideHabits = !filters.showHabits;
 
-  if (!hasActiveFilters) {
+  if (
+    !hasIncludeTags &&
+    !hasExcludeTags &&
+    !hasStates &&
+    !hasPriorities &&
+    !hasDateRange &&
+    !hasFiles &&
+    !hasCategories &&
+    !hideHabits
+  ) {
     return todos;
   }
 
+  // Precompute Sets and date bounds once outside the filter loop.
+  const includeTagsSet = hasIncludeTags ? new Set(filters.tags.include) : null;
+  const excludeTagsSet = hasExcludeTags ? new Set(filters.tags.exclude) : null;
+  const statesSet = hasStates ? new Set(filters.states) : null;
+  const prioritiesSet = hasPriorities ? new Set(filters.priorities) : null;
+  const categoriesSet = hasCategories
+    ? new Set(filters.categories.map((cat) => cat.toLowerCase()))
+    : null;
+  const compiledDateRange = hasDateRange
+    ? compileDateRange(filters.dateRange)
+    : null;
+  const filterFiles = hasFiles ? filters.files : null;
+
   return todos.filter((todo) => {
     // Filter out habits if showHabits is false
-    if (!filters.showHabits && isHabitTodo(todo)) {
+    if (hideHabits && isHabitTodo(todo)) {
       return false;
     }
 
     // Tag include filter: todo must have at least one of the included tags
-    if (filters.tags.include.length > 0) {
-      const todoTags = todo.tags || [];
-      const hasIncludedTag = filters.tags.include.some((tag) =>
-        todoTags.includes(tag),
-      );
-      if (!hasIncludedTag) return false;
+    if (includeTagsSet) {
+      const todoTags = todo.tags;
+      if (!todoTags || todoTags.length === 0) return false;
+      let matched = false;
+      for (let i = 0; i < todoTags.length; i++) {
+        if (includeTagsSet.has(todoTags[i])) {
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) return false;
     }
 
     // Tag exclude filter: todo must not have any of the excluded tags
-    if (filters.tags.exclude.length > 0) {
-      const todoTags = todo.tags || [];
-      const hasExcludedTag = filters.tags.exclude.some((tag) =>
-        todoTags.includes(tag),
-      );
-      if (hasExcludedTag) return false;
+    if (excludeTagsSet) {
+      const todoTags = todo.tags;
+      if (todoTags && todoTags.length > 0) {
+        for (let i = 0; i < todoTags.length; i++) {
+          if (excludeTagsSet.has(todoTags[i])) {
+            return false;
+          }
+        }
+      }
     }
 
     // State filter: todo state must be one of the selected states
-    if (filters.states.length > 0) {
-      if (!filters.states.includes(todo.todo)) return false;
+    if (statesSet && !statesSet.has(todo.todo)) {
+      return false;
     }
 
     // Priority filter: todo priority must be one of the selected priorities
-    if (filters.priorities.length > 0) {
-      if (!todo.priority || !filters.priorities.includes(todo.priority))
-        return false;
+    if (
+      prioritiesSet &&
+      (!todo.priority || !prioritiesSet.has(todo.priority))
+    ) {
+      return false;
     }
 
-    // Date range filter
-    if (filters.dateRange !== null) {
-      if (!matchesDateRange(todo, filters.dateRange)) return false;
+    // Date range filter (pre-compiled bounds; zero per-item Date allocations)
+    if (compiledDateRange) {
+      if (!matchesCompiledDateRange(todo, compiledDateRange)) return false;
     }
 
     // File filter: todo file must match one of the selected files
-    if (filters.files.length > 0) {
-      if (!todo.file || !filters.files.some((f) => todo.file?.includes(f)))
-        return false;
+    if (filterFiles) {
+      const file = todo.file;
+      if (!file) return false;
+      let matched = false;
+      for (let i = 0; i < filterFiles.length; i++) {
+        if (file.includes(filterFiles[i])) {
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) return false;
     }
 
     // Category filter - uses effectiveCategory field from API
-    if (filters.categories.length > 0) {
-      const todoCategory = todo.effectiveCategory || "";
-      const matchesCategory = filters.categories.some(
-        (cat) => todoCategory.toLowerCase() === cat.toLowerCase(),
-      );
-      if (!matchesCategory) return false;
+    if (categoriesSet) {
+      const todoCategory = (todo.effectiveCategory || "").toLowerCase();
+      if (!categoriesSet.has(todoCategory)) return false;
     }
 
     return true;

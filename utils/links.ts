@@ -5,6 +5,7 @@ const OPENABLE_SCHEME = /^(https?|mailto|tel):/i;
 const ORG_LINK = String.raw`\[\[([^\]]+)\](?:\[([^\]]+)\])?\]`;
 const BARE_URL = String.raw`(?:https?:\/\/|www\.)[^\s<>"'\]\[]+`;
 const LINK_PATTERN = new RegExp(`${ORG_LINK}|${BARE_URL}`, "gi");
+const QUICK_LINK_HINT = /\[\[|https?:\/\/|www\./i;
 const TRAILING_PUNCTUATION = /[.,;:!?'")]+$/;
 
 function toOpenableUrl(target: string): string | null {
@@ -31,7 +32,16 @@ function trimBareUrl(match: string): string {
   return url;
 }
 
+export function hasPossibleLinks(text: string): boolean {
+  return text.length > 0 && QUICK_LINK_HINT.test(text);
+}
+
 export function parseLinks(text: string): TextSegment[] {
+  if (!text) return [];
+  if (!QUICK_LINK_HINT.test(text)) {
+    return [{ type: "text", text }];
+  }
+
   const segments: TextSegment[] = [];
   let lastIndex = 0;
 

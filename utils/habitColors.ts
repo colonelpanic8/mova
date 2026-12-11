@@ -1,3 +1,21 @@
+const parsedHexCache = new Map<string, readonly [number, number, number]>();
+
+function parseHexTuple(hex: string): readonly [number, number, number] {
+  let cached = parsedHexCache.get(hex);
+  if (!cached) {
+    cached = [
+      parseInt(hex.slice(1, 3), 16),
+      parseInt(hex.slice(3, 5), 16),
+      parseInt(hex.slice(5, 7), 16),
+    ];
+    if (parsedHexCache.size >= 64) {
+      parsedHexCache.clear();
+    }
+    parsedHexCache.set(hex, cached);
+  }
+  return cached;
+}
+
 /**
  * Linearly interpolate between two hex colors.
  * @param color1 Starting hex color (e.g., "#ff0000")
@@ -10,13 +28,8 @@ export function lerpColor(
   color2: string,
   ratio: number,
 ): string {
-  const r1 = parseInt(color1.slice(1, 3), 16);
-  const g1 = parseInt(color1.slice(3, 5), 16);
-  const b1 = parseInt(color1.slice(5, 7), 16);
-
-  const r2 = parseInt(color2.slice(1, 3), 16);
-  const g2 = parseInt(color2.slice(3, 5), 16);
-  const b2 = parseInt(color2.slice(5, 7), 16);
+  const [r1, g1, b1] = parseHexTuple(color1);
+  const [r2, g2, b2] = parseHexTuple(color2);
 
   const r = Math.round(r1 + (r2 - r1) * ratio);
   const g = Math.round(g1 + (g2 - g1) * ratio);

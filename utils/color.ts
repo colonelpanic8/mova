@@ -59,11 +59,22 @@ export function isLightColor(color: string): boolean {
   return luminance > 0.179; // Threshold for WCAG AA contrast
 }
 
+const contrastCache = new Map<string, string>();
+const withAlphaCache = new Map<string, string>();
+const MAX_COLOR_CACHE_ENTRIES = 256;
+
 /**
  * Get a contrasting text color (black or white) for a given background color
  */
 export function getContrastColor(backgroundColor: string): string {
-  return isLightColor(backgroundColor) ? "#000000" : "#FFFFFF";
+  const cached = contrastCache.get(backgroundColor);
+  if (cached !== undefined) return cached;
+  const result = isLightColor(backgroundColor) ? "#000000" : "#FFFFFF";
+  if (contrastCache.size >= MAX_COLOR_CACHE_ENTRIES) {
+    contrastCache.clear();
+  }
+  contrastCache.set(backgroundColor, result);
+  return result;
 }
 
 /**
@@ -95,13 +106,22 @@ export function adjustColorBrightness(color: string, percent: number): string {
  * and rgb()/rgba() strings; falls back to the input color when unparseable.
  */
 export function withAlpha(color: string, alpha: number): string {
+  const key = `${color}|${alpha}`;
+  const cached = withAlphaCache.get(key);
+  if (cached !== undefined) return cached;
+
+  let result: string;
   const rgbMatch = color.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
   if (rgbMatch) {
-    return `rgba(${rgbMatch[1]}, ${rgbMatch[2]}, ${rgbMatch[3]}, ${alpha})`;
+    result = `rgba(${rgbMatch[1]}, ${rgbMatch[2]}, ${rgbMatch[3]}, ${alpha})`;
+  } else {
+    const rgb = hexToRgb(color);
+    result = rgb ? `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${alpha})` : color;
   }
-  const rgb = hexToRgb(color);
-  if (rgb) {
-    return `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${alpha})`;
+
+  if (withAlphaCache.size >= MAX_COLOR_CACHE_ENTRIES) {
+    withAlphaCache.clear();
   }
-  return color;
+  withAlphaCache.set(key, result);
+  return result;
 }

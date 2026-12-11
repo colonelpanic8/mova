@@ -9,10 +9,81 @@
  */
 
 import { FilterState } from "@/context/FilterContext";
-import { AgendaEntry, HabitStatus, MiniGraphEntry, Todo } from "@/services/api";
+import {
+  AgendaEntry,
+  HabitStatus,
+  HabitStatusGraphEntry,
+  MiniGraphEntry,
+  Todo,
+} from "@/services/api";
 import { formatMultiDayHeader } from "@/utils/dateFormatting";
 import { filterTodos } from "@/utils/filterTodos";
 import { isHabitTodo } from "@/utils/habits";
+
+// WeakMap indexes avoid repeated linear scans over 29-day habit graphs and
+// done-state arrays while automatically releasing memory when payloads are GC'd.
+const graphIndexCache = new WeakMap<
+  HabitStatusGraphEntry[],
+  Map<string, HabitStatusGraphEntry>
+>();
+const miniGraphIndexCache = new WeakMap<
+  MiniGraphEntry[],
+  Map<string, MiniGraphEntry>
+>();
+const doneStatesSetCache = new WeakMap<
+  readonly string[],
+  ReadonlySet<string>
+>();
+
+function getGraphEntryByDate(
+  graph: HabitStatusGraphEntry[] | undefined,
+  dateString: string,
+): HabitStatusGraphEntry | undefined {
+  if (!graph || graph.length === 0) return undefined;
+  let index = graphIndexCache.get(graph);
+  if (!index) {
+    index = new Map<string, HabitStatusGraphEntry>();
+    for (let i = 0; i < graph.length; i++) {
+      index.set(graph[i].date, graph[i]);
+    }
+    graphIndexCache.set(graph, index);
+  }
+  return index.get(dateString);
+}
+
+function getMiniGraphEntryByDate(
+  miniGraph: MiniGraphEntry[] | undefined,
+  dateString: string,
+): MiniGraphEntry | undefined {
+  if (!miniGraph || miniGraph.length === 0) return undefined;
+  let index = miniGraphIndexCache.get(miniGraph);
+  if (!index) {
+    index = new Map<string, MiniGraphEntry>();
+    for (let i = 0; i < miniGraph.length; i++) {
+      index.set(miniGraph[i].date, miniGraph[i]);
+    }
+    miniGraphIndexCache.set(miniGraph, index);
+  }
+  return index.get(dateString);
+}
+
+/**
+ * Convert a string array to a cached ReadonlySet for O(1) membership checks.
+ * Accepts either a Set (returned as-is) or an array (cached by reference).
+ */
+export function toDoneStatesSet(
+  doneStates: readonly string[] | ReadonlySet<string>,
+): ReadonlySet<string> {
+  if (!Array.isArray(doneStates)) {
+    return doneStates as ReadonlySet<string>;
+  }
+  let cached = doneStatesSetCache.get(doneStates);
+  if (!cached) {
+    cached = new Set(doneStates);
+    doneStatesSetCache.set(doneStates, cached);
+  }
+  return cached;
+}
 
 /**
  * Create a synthetic AgendaEntry for a habit that isn't in the API agenda
@@ -71,22 +142,18 @@ export function isHabitCompletedOnDate(
   // First check the habit status map for the graph data
   if (entry.id) {
     const habitStatus = habitStatusMap.get(entry.id);
-    if (habitStatus?.graph?.length) {
-      const dateEntry = habitStatus.graph.find((e) => e.date === dateString);
-      if (dateEntry) {
-        return dateEntry.completionCount > 0;
-      }
+    const dateEntry = getGraphEntryByDate(habitStatus?.graph, dateString);
+    if (dateEntry) {
+      return dateEntry.completionCount > 0;
     }
   }
   // Fall back to entry's miniGraph if available
-  const miniGraph = entry.habitSummary?.miniGraph;
-  if (miniGraph?.length) {
-    const dateEntry = miniGraph.find(
-      (e: MiniGraphEntry) => e.date === dateString,
-    );
-    if (dateEntry) {
-      return dateEntry.completed;
-    }
+  const dateEntry = getMiniGraphEntryByDate(
+    entry.habitSummary?.miniGraph,
+    dateString,
+  );
+  if (dateEntry) {
+    return dateEntry.completed;
   }
   return false;
 }
@@ -105,22 +172,18 @@ export function habitNeedsCompletionOnDate(
   // First check the habit status map for graph data
   if (entry.id) {
     const habitStatus = habitStatusMap.get(entry.id);
-    if (habitStatus?.graph?.length) {
-      const dateEntry = habitStatus.graph.find((e) => e.date === dateString);
-      if (dateEntry) {
-        return dateEntry.completionExpectedToday ?? false;
-      }
+    const dateEntry = getGraphEntryByDate(habitStatus?.graph, dateString);
+    if (dateEntry) {
+      return dateEntry.completionExpectedToday ?? false;
     }
   }
   // Fall back to entry's miniGraph if available
-  const miniGraph = entry.habitSummary?.miniGraph;
-  if (miniGraph?.length) {
-    const dateEntry = miniGraph.find(
-      (e: MiniGraphEntry) => e.date === dateString,
-    );
-    if (dateEntry) {
-      return dateEntry.completionNeededToday ?? false;
-    }
+  const dateEntry = getMiniGraphEntryByDate(
+    entry.habitSummary?.miniGraph,
+    dateString,
+  );
+  if (dateEntry) {
+    return dateEntry.completionNeededToday ?? false;
   }
   return false;
 }
@@ -139,7 +202,11 @@ export function collectCompletedSyntheticHabits(
   habitStatusMap: Map<string, HabitStatus>,
   dateString: string,
 ): AgendaEntry[] {
-  const existingIds = new Set(entries.filter((e) => e.id).map((e) => e.id));
+  const existingIds = new Set<string>();
+  for (let i = 0; i < entries.length; i++) {
+    const id = entries[i].id;
+    if (id) existingIds.add(id);
+  }
 
   const completedHabitsToAdd: AgendaEntry[] = [];
   habitStatusMap.forEach((status) => {
@@ -147,18 +214,18 @@ export function collectCompletedSyntheticHabits(
     if (existingIds.has(status.id)) return;
 
     // Check if this habit was completed on the selected date
-    // First try the graph data
-    const graphEntry = status.graph?.find((e) => e.date === dateString);
-    let wasCompletedOnDate = graphEntry && graphEntry.completionCount > 0;
+    // First try the graph data (O(1) via indexed map)
+    const graphEntry = getGraphEntryByDate(status.graph, dateString);
+    let wasCompletedOnDate = Boolean(
+      graphEntry && graphEntry.completionCount > 0,
+    );
 
     // Also check doneTimes array for completions on this date
     // (handles case where graph doesn't include entry for dates after habit was rescheduled)
     if (!wasCompletedOnDate && status.doneTimes?.length) {
-      wasCompletedOnDate = status.doneTimes.some((doneTime) => {
-        // doneTimes are ISO timestamps - extract date portion
-        const doneDate = doneTime.split("T")[0];
-        return doneDate === dateString;
-      });
+      wasCompletedOnDate = status.doneTimes.some((doneTime) =>
+        doneTime.startsWith(dateString),
+      );
     }
 
     if (wasCompletedOnDate) {
@@ -245,14 +312,16 @@ export function mergeHabitEntriesIntoDay(
 export function isEntryCompleted(
   entry: Todo & { completedAt?: string | null },
   selectedDateString: string,
-  doneStates: string[],
+  doneStates: readonly string[] | ReadonlySet<string>,
   habitStatusMap: Map<string, HabitStatus>,
 ): boolean {
   if (isHabitTodo(entry)) {
     // Check completion for the selected date, not just today
     return isHabitCompletedOnDate(entry, selectedDateString, habitStatusMap);
   }
-  return Boolean(entry.completedAt || doneStates.includes(entry.todo));
+  return Boolean(
+    entry.completedAt || toDoneStatesSet(doneStates).has(entry.todo),
+  );
 }
 
 /**
@@ -311,13 +380,14 @@ export function buildMultiDaySections(
   options: {
     filters: FilterState;
     showCompleted: boolean;
-    doneStates: string[];
+    doneStates: readonly string[] | ReadonlySet<string>;
     habitStatusMap: Map<string, HabitStatus>;
     todayString: string;
   },
 ): MultiDaySectionItem[] {
   const { filters, showCompleted, doneStates, habitStatusMap, todayString } =
     options;
+  const doneStatesSet = toDoneStatesSet(doneStates);
 
   // Maps of date -> prospective/completed habits from the status graphs
   const habitEntriesByDate = buildHabitEntriesByDate(habitStatusMap);
@@ -341,7 +411,7 @@ export function buildMultiDaySections(
               // For habits, check completion using miniGraph/habitStatusMap
               return !isHabitCompletedOnDate(e, dateString, habitStatusMap);
             }
-            return !e.completedAt && !doneStates.includes(e.todo);
+            return !e.completedAt && !doneStatesSet.has(e.todo);
           });
 
       return {
