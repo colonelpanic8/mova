@@ -1,5 +1,10 @@
 # Changelog
 
+## [7.10.0]
+
+- fix(wear): add an always-visible Sync button to the Quick Capture tile (highlighted amber when captures are queued), auto-sync pending todos when opening the watch app or receiving credentials, and serialize queue flushes via `PendingTodoSyncer`
+- chore(wear): remove the OpenAI watch assistant from the watch and phone apps so the Quick Capture tile focuses on Add a todo, Pin, and Sync
+
 ## [7.9.0]
 
 - feat(pins): other apps can arm a pin through the content provider's `arm_pin` call, with their own repeat interval and a key that restarts an unfinished pin instead of stacking another (see docs/intents.md)

@@ -1,0 +1,2 @@
+* fix(wear): add an always-visible Sync button to the Quick Capture tile (highlighted amber when captures are queued), auto-sync pending todos when opening the watch app or receiving credentials, and serialize queue flushes via `PendingTodoSyncer`
+* chore(wear): remove the OpenAI watch assistant from the watch and phone apps so the Quick Capture tile focuses on Add a todo, Pin, and Sync
