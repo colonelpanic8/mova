@@ -211,51 +211,61 @@ export async function scheduleNotificationsFromServer(
     }),
   );
 
-  // Cancel obsolete scheduled notifications.
-  for (const existingNotification of existing) {
-    if (!desiredIds.has(existingNotification.identifier)) {
-      try {
-        await Notifications.cancelScheduledNotificationAsync(
+  // Cancel obsolete scheduled notifications in parallel.
+  const obsolete = existing.filter(
+    (existingNotification) => !desiredIds.has(existingNotification.identifier),
+  );
+  if (obsolete.length > 0) {
+    await Promise.allSettled(
+      obsolete.map((existingNotification) =>
+        Notifications.cancelScheduledNotificationAsync(
           existingNotification.identifier,
-        );
-      } catch {
-        // Ignore cancellation failures.
-      }
-    }
+        ),
+      ),
+    );
   }
 
-  // Schedule missing notifications.
-  for (const { notification, index, notifyAt } of desiredLimited) {
+  // Schedule missing notifications in parallel batches so native IPC calls
+  // overlap without overwhelming the platform scheduler.
+  const missing = desiredLimited.filter(({ notification, index, notifyAt }) => {
     const identifier = `${getNotificationIdentifier(notification, index)}:${notifyAt.getTime()}`;
-    if (existingIds.has(identifier)) continue;
-
-    try {
-      await Notifications.scheduleNotificationAsync({
-        content: {
-          title: notification.title,
-          body: formatNotificationBody(notification),
-          data: {
-            id: notification.id,
-            file: notification.file,
-            pos: notification.pos,
-            type: notification.type,
-            timestampType: notification.timestampType,
-            eventTime: notification.eventTime,
-            minutesBefore: notification.minutesBefore,
-          },
-        },
-        trigger: {
-          type: Notifications.SchedulableTriggerInputTypes.DATE,
-          date: notifyAt,
-        },
-        identifier,
-      });
-    } catch (err) {
-      console.error(
-        `[Notifications] Failed to schedule ${notification.title}:`,
-        err,
-      );
-    }
+    return !existingIds.has(identifier);
+  });
+  const SCHEDULE_BATCH_SIZE = 8;
+  for (let i = 0; i < missing.length; i += SCHEDULE_BATCH_SIZE) {
+    const batch = missing.slice(i, i + SCHEDULE_BATCH_SIZE);
+    await Promise.all(
+      batch.map(async ({ notification, index, notifyAt }) => {
+        const identifier = `${getNotificationIdentifier(notification, index)}:${notifyAt.getTime()}`;
+        try {
+          await Notifications.scheduleNotificationAsync({
+            content: {
+              title: notification.title,
+              body: formatNotificationBody(notification),
+              data: {
+                id: notification.id,
+                file: notification.file,
+                pos: notification.pos,
+                type: notification.type,
+                timestampType: notification.timestampType,
+                eventTime: notification.eventTime,
+                minutesBefore: notification.minutesBefore,
+              },
+            },
+            trigger: {
+              type: Notifications.SchedulableTriggerInputTypes.DATE,
+              date: notifyAt,
+            },
+            identifier,
+          });
+        } catch (err) {
+          console.error(
+            `[Notifications] Failed to schedule ${notification.title}:`,
+            err,
+          );
+        }
+      }),
+    );
   }
 
   // Record sync time
