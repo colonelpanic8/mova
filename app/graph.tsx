@@ -17,7 +17,7 @@ import {
 import type { NoteGraphResponse } from "@/services/api";
 import { useQuery } from "@tanstack/react-query";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import {
   FlatList,
   Pressable,
@@ -42,6 +42,7 @@ import {
 /** Wide enough to show the preview sidebar beside the graph. */
 const SIDEBAR_MIN_WIDTH = 900;
 const SEARCH_RESULTS = 8;
+const GRAPH_DOM_PROPS = { style: { flex: 1 }, scrollEnabled: false } as const;
 
 const directoryOf = (file: string) =>
   file.includes("/") ? file.slice(0, file.indexOf("/")) : "(top level)";
@@ -72,22 +73,37 @@ function filterGraph(data: NoteGraphResponse, filters: Filters) {
   if (filters.localRoot) {
     const adjacent = new Map<string, string[]>();
     for (const link of links) {
-      adjacent.set(link.source, [
-        ...(adjacent.get(link.source) ?? []),
-        link.target,
-      ]);
-      adjacent.set(link.target, [
-        ...(adjacent.get(link.target) ?? []),
-        link.source,
-      ]);
+      let sourceNeighbors = adjacent.get(link.source);
+      if (!sourceNeighbors) {
+        sourceNeighbors = [];
+        adjacent.set(link.source, sourceNeighbors);
+      }
+      sourceNeighbors.push(link.target);
+
+      let targetNeighbors = adjacent.get(link.target);
+      if (!targetNeighbors) {
+        targetNeighbors = [];
+        adjacent.set(link.target, targetNeighbors);
+      }
+      targetNeighbors.push(link.source);
     }
     included = new Set([filters.localRoot]);
     let frontier = [filters.localRoot];
     for (let step = 0; step < filters.depth; step++) {
-      frontier = frontier.flatMap((id) =>
-        (adjacent.get(id) ?? []).filter((next) => !included.has(next)),
-      );
-      frontier.forEach((id) => included.add(id));
+      const nextFrontier: string[] = [];
+      for (let i = 0; i < frontier.length; i++) {
+        const neighbors = adjacent.get(frontier[i]);
+        if (!neighbors) continue;
+        for (let j = 0; j < neighbors.length; j++) {
+          const next = neighbors[j];
+          if (!included.has(next)) {
+            included.add(next);
+            nextFrontier.push(next);
+          }
+        }
+      }
+      frontier = nextFrontier;
+      if (frontier.length === 0) break;
     }
     links = links.filter(
       (link) => included.has(link.source) && included.has(link.target),
@@ -120,23 +136,35 @@ function useHistory(initial: string | null) {
     entries: initial ? [initial] : [],
     index: initial ? 0 : -1,
   });
+
+  const visit = useCallback((id: string | null) => {
+    setState((prev) =>
+      id === null
+        ? { ...prev, index: -1 }
+        : prev.entries[prev.index] === id
+          ? prev
+          : {
+              entries: [...prev.entries.slice(0, prev.index + 1), id],
+              index: prev.index + 1,
+            },
+    );
+  }, []);
+
+  const back = useCallback(() => {
+    setState((prev) => ({ ...prev, index: prev.index - 1 }));
+  }, []);
+
+  const forward = useCallback(() => {
+    setState((prev) => ({ ...prev, index: prev.index + 1 }));
+  }, []);
+
   return {
     current: state.index >= 0 ? state.entries[state.index] : null,
     canBack: state.index > 0,
     canForward: state.index < state.entries.length - 1,
-    visit: (id: string | null) =>
-      setState((prev) =>
-        id === null
-          ? { ...prev, index: -1 }
-          : prev.entries[prev.index] === id
-            ? prev
-            : {
-                entries: [...prev.entries.slice(0, prev.index + 1), id],
-                index: prev.index + 1,
-              },
-      ),
-    back: () => setState((prev) => ({ ...prev, index: prev.index - 1 })),
-    forward: () => setState((prev) => ({ ...prev, index: prev.index + 1 })),
+    visit,
+    back,
+    forward,
   };
 }
 
@@ -215,14 +243,21 @@ export default function GraphScreen() {
     [theme],
   );
 
-  const preview = (id: string | null) => {
-    history.visit(id);
-    if (id) setFocus((prev) => ({ id, nonce: (prev?.nonce ?? 0) + 1 }));
-  };
-  const showLocal = (id: string) => {
-    setLocalRoot(id);
-    history.visit(id);
-  };
+  const { visit: visitHistory } = history;
+  const preview = useCallback(
+    (id: string | null) => {
+      visitHistory(id);
+      if (id) setFocus((prev) => ({ id, nonce: (prev?.nonce ?? 0) + 1 }));
+    },
+    [visitHistory],
+  );
+  const showLocal = useCallback(
+    (id: string) => {
+      setLocalRoot(id);
+      visitHistory(id);
+    },
+    [visitHistory],
+  );
   const selected = selectedId ? byId.get(selectedId) : undefined;
   const root = localRoot ? byId.get(localRoot) : undefined;
 
@@ -360,9 +395,9 @@ export default function GraphScreen() {
               selectedId={selectedId}
               focus={focus}
               colors={colors}
-              onSelect={(id) => history.visit(id)}
+              onSelect={visitHistory}
               onOpen={showLocal}
-              dom={{ style: { flex: 1 }, scrollEnabled: false }}
+              dom={GRAPH_DOM_PROPS}
             />
           )}
         </View>
