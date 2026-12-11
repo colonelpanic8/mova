@@ -1,5 +1,11 @@
 # Changelog
 
+## [7.10.1]
+
+- perf: isolate per-row todo mutations, snackbar actions, and edit modals so updates only re-render the affected row; batch `HabitGraph` layouts and lazy-mount closed overlays
+- perf: parallelize startup auth/settings loading and notification sync, cache formatters and filters, animate planner drags without re-renders, and speed up notes and graph rendering
+- fix(theme): mount `PaperProvider` above `ColorPaletteProvider` so theme-referenced colors follow dark mode
+
 ## [7.10.0]
 
 - fix(wear): add an always-visible Sync button to the Quick Capture tile (highlighted amber when captures are queued), auto-sync pending todos when opening the watch app or receiving credentials, and serialize queue flushes via `PendingTodoSyncer`
