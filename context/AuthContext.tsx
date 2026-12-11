@@ -135,15 +135,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     async function loadStoredCredentials() {
       try {
-        // Load saved servers
-        const servers = await getSavedServers();
-        setSavedServers(servers);
+        // Fetch independent startup storage reads concurrently to minimize
+        // splash-screen latency.
+        const [servers, storedActiveId, testArgs, storedCredentials] =
+          await Promise.all([
+            getSavedServers(),
+            getActiveServerId(),
+            getTestLaunchArgs(),
+            getStoredCredentials(),
+          ]);
 
-        const storedActiveId = await getActiveServerId();
+        setSavedServers(servers);
         setActiveServerIdState(storedActiveId);
 
         // Check for test launch args first (for Detox auto-login)
-        const testArgs = await getTestLaunchArgs();
         if (testArgs?.apiUrl && testArgs?.username && testArgs?.password) {
           setState({
             apiUrl: testArgs.apiUrl,
@@ -155,7 +160,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           return;
         }
 
-        const { apiUrl, username, password } = await getStoredCredentials();
+        const { apiUrl, username, password } = storedCredentials;
 
         if (apiUrl && username && password) {
           // Repair the active-server linkage. Sessions from older versions can
@@ -187,12 +192,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             // log the user out of an otherwise-valid session.
             console.error("Failed to repair active server:", error);
           }
-          await saveCredentialsToWidget(
-            apiUrl,
-            username,
-            password,
-            activeServer?.watchCustomView,
-          );
+          // Sync widget/watch credentials without blocking app startup.
+          void Promise.resolve(
+            saveCredentialsToWidget(
+              apiUrl,
+              username,
+              password,
+              activeServer?.watchCustomView,
+            ),
+          ).catch((error) => {
+            console.warn("Failed to sync widget credentials:", error);
+          });
           setState({
             apiUrl,
             username,

@@ -154,3 +154,70 @@ export async function getMultiDayPastDays(): Promise<number> {
 export async function setMultiDayPastDays(days: number): Promise<void> {
   await AsyncStorage.setItem(MULTIDAY_PAST_DAYS_KEY, days.toString());
 }
+
+export interface PersistedSettings {
+  quickScheduleIncludeTime: boolean;
+  showHabitsInAgenda: boolean;
+  defaultDoneState: string | null;
+  useClientCompletionTime: boolean;
+  deviceExtendTodayUntilHour: number;
+  serverExtendTodayUntilHour: number | null;
+  groupByCategory: boolean;
+  multiDayRangeLength: number;
+  multiDayPastDays: number;
+}
+
+const ALL_SETTINGS_KEYS = [
+  QUICK_SCHEDULE_INCLUDE_TIME_KEY,
+  SHOW_HABITS_IN_AGENDA_KEY,
+  DEFAULT_DONE_STATE_KEY,
+  USE_CLIENT_COMPLETION_TIME_KEY,
+  EXTEND_TODAY_UNTIL_HOUR_KEY,
+  SERVER_EXTEND_TODAY_UNTIL_HOUR_KEY,
+  GROUP_BY_CATEGORY_KEY,
+  MULTIDAY_RANGE_LENGTH_KEY,
+  MULTIDAY_PAST_DAYS_KEY,
+] as const;
+
+/**
+ * Load every persisted setting in a single AsyncStorage.multiGet bridge call
+ * (falling back to parallel getItem calls when multiGet is unavailable).
+ */
+export async function loadAllSettings(): Promise<PersistedSettings> {
+  let values: (string | null)[];
+  if (typeof AsyncStorage.multiGet === "function") {
+    const pairs = await AsyncStorage.multiGet(ALL_SETTINGS_KEYS);
+    const byKey = new Map(pairs);
+    values = ALL_SETTINGS_KEYS.map((key) => byKey.get(key) ?? null);
+  } else {
+    values = await Promise.all(
+      ALL_SETTINGS_KEYS.map((key) => AsyncStorage.getItem(key)),
+    );
+  }
+
+  const [
+    quickSchedule,
+    showHabits,
+    defaultDoneState,
+    useClientCompletion,
+    deviceExtendToday,
+    serverExtendToday,
+    groupByCategory,
+    multiDayRangeLength,
+    multiDayPastDays,
+  ] = values;
+
+  return {
+    quickScheduleIncludeTime: quickSchedule === "true",
+    showHabitsInAgenda: showHabits === "true",
+    defaultDoneState,
+    useClientCompletionTime: useClientCompletion !== "false",
+    deviceExtendTodayUntilHour: parseHour(deviceExtendToday) ?? 0,
+    serverExtendTodayUntilHour: parseHour(serverExtendToday),
+    groupByCategory: groupByCategory === "true",
+    multiDayRangeLength: multiDayRangeLength
+      ? parseInt(multiDayRangeLength, 10)
+      : 7,
+    multiDayPastDays: multiDayPastDays ? parseInt(multiDayPastDays, 10) : 1,
+  };
+}

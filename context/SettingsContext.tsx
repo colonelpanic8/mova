@@ -1,13 +1,5 @@
 import {
-  getDefaultDoneState,
-  getExtendTodayUntilHour,
-  getGroupByCategory,
-  getMultiDayPastDays,
-  getMultiDayRangeLength,
-  getQuickScheduleIncludeTime,
-  getServerExtendTodayUntilHour,
-  getShowHabitsInAgenda,
-  getUseClientCompletionTime,
+  loadAllSettings,
   setDefaultDoneState as saveDefaultDoneState,
   setExtendTodayUntilHour as saveExtendTodayUntilHour,
   setGroupByCategory as saveGroupByCategory,
@@ -25,6 +17,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 
@@ -78,42 +71,26 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const [multiDayRangeLength, setMultiDayRangeLengthState] = useState(7);
   const [multiDayPastDays, setMultiDayPastDaysState] = useState(1);
   const [isLoading, setIsLoading] = useState(true);
+  const multiDayRangeLengthRef = useRef(multiDayRangeLength);
+  multiDayRangeLengthRef.current = multiDayRangeLength;
+  const multiDayPastDaysRef = useRef(multiDayPastDays);
+  multiDayPastDaysRef.current = multiDayPastDays;
 
   useEffect(() => {
-    Promise.all([
-      getQuickScheduleIncludeTime(),
-      getShowHabitsInAgenda(),
-      getDefaultDoneState(),
-      getUseClientCompletionTime(),
-      getExtendTodayUntilHour(),
-      getServerExtendTodayUntilHour(),
-      getGroupByCategory(),
-      getMultiDayRangeLength(),
-      getMultiDayPastDays(),
-    ]).then(
-      ([
-        quickScheduleValue,
-        showHabitsValue,
-        defaultDoneValue,
-        useClientCompletionTimeValue,
-        extendTodayUntilHourValue,
-        serverExtendTodayUntilHourValue,
-        groupByCategoryValue,
-        multiDayRangeLengthValue,
-        multiDayPastDaysValue,
-      ]) => {
-        setQuickScheduleIncludeTimeState(quickScheduleValue);
-        setShowHabitsInAgendaState(showHabitsValue);
-        setDefaultDoneStateState(defaultDoneValue);
-        setUseClientCompletionTimeState(useClientCompletionTimeValue);
-        setExtendTodayUntilHourState(extendTodayUntilHourValue);
-        setServerExtendTodayUntilHourState(serverExtendTodayUntilHourValue);
-        setGroupByCategoryState(groupByCategoryValue);
-        setMultiDayRangeLengthState(multiDayRangeLengthValue);
-        setMultiDayPastDaysState(multiDayPastDaysValue);
-        setIsLoading(false);
-      },
-    );
+    void loadAllSettings().then((loaded) => {
+      setQuickScheduleIncludeTimeState(loaded.quickScheduleIncludeTime);
+      setShowHabitsInAgendaState(loaded.showHabitsInAgenda);
+      setDefaultDoneStateState(loaded.defaultDoneState);
+      setUseClientCompletionTimeState(loaded.useClientCompletionTime);
+      setExtendTodayUntilHourState(loaded.deviceExtendTodayUntilHour);
+      setServerExtendTodayUntilHourState(loaded.serverExtendTodayUntilHour);
+      setGroupByCategoryState(loaded.groupByCategory);
+      multiDayRangeLengthRef.current = loaded.multiDayRangeLength;
+      setMultiDayRangeLengthState(loaded.multiDayRangeLength);
+      multiDayPastDaysRef.current = loaded.multiDayPastDays;
+      setMultiDayPastDaysState(loaded.multiDayPastDays);
+      setIsLoading(false);
+    });
   }, []);
 
   const setQuickScheduleIncludeTime = useCallback(async (value: boolean) => {
@@ -154,29 +131,26 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     await saveGroupByCategory(value);
   }, []);
 
-  const setMultiDayRangeLength = useCallback(
-    async (value: number) => {
-      setMultiDayRangeLengthState(value);
-      await saveMultiDayRangeLength(value);
-      // Auto-cap pastDays if it exceeds new range
-      if (multiDayPastDays >= value) {
-        const cappedPastDays = Math.max(0, value - 1);
-        setMultiDayPastDaysState(cappedPastDays);
-        await saveMultiDayPastDays(cappedPastDays);
-      }
-    },
-    [multiDayPastDays],
-  );
+  const setMultiDayRangeLength = useCallback(async (value: number) => {
+    multiDayRangeLengthRef.current = value;
+    setMultiDayRangeLengthState(value);
+    await saveMultiDayRangeLength(value);
+    // Auto-cap pastDays if it exceeds new range
+    if (multiDayPastDaysRef.current >= value) {
+      const cappedPastDays = Math.max(0, value - 1);
+      multiDayPastDaysRef.current = cappedPastDays;
+      setMultiDayPastDaysState(cappedPastDays);
+      await saveMultiDayPastDays(cappedPastDays);
+    }
+  }, []);
 
-  const setMultiDayPastDays = useCallback(
-    async (value: number) => {
-      // Ensure pastDays doesn't exceed rangeLength - 1
-      const cappedValue = Math.min(value, multiDayRangeLength - 1);
-      setMultiDayPastDaysState(cappedValue);
-      await saveMultiDayPastDays(cappedValue);
-    },
-    [multiDayRangeLength],
-  );
+  const setMultiDayPastDays = useCallback(async (value: number) => {
+    // Ensure pastDays doesn't exceed rangeLength - 1
+    const cappedValue = Math.min(value, multiDayRangeLengthRef.current - 1);
+    multiDayPastDaysRef.current = cappedValue;
+    setMultiDayPastDaysState(cappedValue);
+    await saveMultiDayPastDays(cappedValue);
+  }, []);
 
   const value = useMemo<SettingsContextType>(
     () => ({

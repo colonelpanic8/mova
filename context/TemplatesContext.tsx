@@ -205,8 +205,17 @@ export function TemplatesProvider({ children }: { children: ReactNode }) {
       }
 
       const previous = queryClient.getQueryData<MetadataQueryData>(queryKey);
+      const merged = mergeMetadata(previous?.metadata ?? null, metadata);
+      if (merged.todoStates && identityKey) {
+        // Seed the standalone todoStates query so screens don't make a
+        // redundant /todo-states request when /metadata already provided it.
+        queryClient.setQueryData(
+          queryKeys.todoStates(identityKey),
+          merged.todoStates,
+        );
+      }
       return {
-        metadata: mergeMetadata(previous?.metadata ?? null, metadata),
+        metadata: merged,
         configHash: getObservedConfigHash(identityKey!),
       };
     },
@@ -261,6 +270,9 @@ export function TemplatesProvider({ children }: { children: ReactNode }) {
         return;
       }
       void queryClient.invalidateQueries({ queryKey });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.todoStates(identityKey),
+      });
     });
   }, [identityKey, queryClient, queryKey]);
 

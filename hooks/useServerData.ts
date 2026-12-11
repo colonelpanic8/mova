@@ -6,6 +6,7 @@ import {
   SIGNED_OUT_IDENTITY,
 } from "@/hooks/queryKeys";
 import { HabitStatus, TodoStatesResponse } from "@/services/api";
+import { CONFIG_METADATA_TTL_MS } from "@/services/configMetadata";
 import { useQuery, UseQueryResult } from "@tanstack/react-query";
 
 /**
@@ -20,6 +21,7 @@ export function useTodoStates(): UseQueryResult<TodoStatesResponse> {
   return useQuery({
     queryKey: queryKeys.todoStates(identity ?? SIGNED_OUT_IDENTITY),
     enabled: Boolean(api && identity),
+    staleTime: CONFIG_METADATA_TTL_MS,
     queryFn: () => api!.getTodoStates(),
   });
 }
