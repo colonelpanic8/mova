@@ -1,4 +1,4 @@
-import { parseLinks } from "@/utils/links";
+import { hasPossibleLinks, parseLinks } from "@/utils/links";
 import React, { useMemo } from "react";
 import { Linking, Text as NativeText } from "react-native";
 import { Text, useTheme } from "react-native-paper";
@@ -13,7 +13,10 @@ export function openLink(url: string) {
   });
 }
 
-export function LinkifiedText({ children, ...textProps }: LinkifiedTextProps) {
+function LinkifiedTextWithLinks({
+  children,
+  ...textProps
+}: LinkifiedTextProps) {
   const theme = useTheme();
   const segments = useMemo(() => parseLinks(children), [children]);
 
@@ -38,3 +41,15 @@ export function LinkifiedText({ children, ...textProps }: LinkifiedTextProps) {
     </Text>
   );
 }
+
+export const LinkifiedText = React.memo(function LinkifiedText({
+  children,
+  ...textProps
+}: LinkifiedTextProps) {
+  if (!hasPossibleLinks(children)) {
+    return <Text {...textProps}>{children}</Text>;
+  }
+  return (
+    <LinkifiedTextWithLinks {...textProps}>{children}</LinkifiedTextWithLinks>
+  );
+});

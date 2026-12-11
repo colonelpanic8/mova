@@ -3,9 +3,11 @@ import { TodoItem } from "@/components/TodoItem";
 import { AgendaEntry, HabitStatus } from "@/services/api";
 import { isHabitTodo } from "@/utils/habits";
 import { getTodoKey } from "@/utils/todoKey";
+import React, { useCallback } from "react";
 import {
   RefreshControl,
   SectionList,
+  SectionListRenderItemInfo,
   StyleSheet,
   TouchableOpacity,
   View,
@@ -74,21 +76,27 @@ export function groupItemsByCategory(
 
 interface CategoryHeaderRowProps {
   item: CategoryHeader;
+  categoryKey: string;
   isCollapsed: boolean;
-  onToggle: () => void;
+  onToggleCategory: (categoryKey: string) => void;
 }
 
 /** Collapsible category group header row (when group-by-category is on). */
-function CategoryHeaderRow({
+const CategoryHeaderRow = React.memo(function CategoryHeaderRow({
   item,
+  categoryKey,
   isCollapsed,
-  onToggle,
+  onToggleCategory,
 }: CategoryHeaderRowProps) {
   const theme = useTheme();
+  const handlePress = useCallback(
+    () => onToggleCategory(categoryKey),
+    [onToggleCategory, categoryKey],
+  );
 
   return (
     <TouchableOpacity
-      onPress={onToggle}
+      onPress={handlePress}
       style={[
         styles.categoryHeader,
         {
@@ -120,7 +128,12 @@ function CategoryHeaderRow({
       </Text>
     </TouchableOpacity>
   );
-}
+});
+
+const agendaKeyExtractor = (item: AgendaListItem) =>
+  "type" in item && item.type === "category-header"
+    ? `header-${item.category}`
+    : getTodoKey(item as AgendaEntry);
 
 interface AgendaListProps {
   sections: AgendaListSection[];
@@ -136,7 +149,7 @@ interface AgendaListProps {
  * completed) entries, with collapsible category header rows when grouping by
  * category is enabled.
  */
-export function AgendaList({
+export const AgendaList = React.memo(function AgendaList({
   sections,
   habitStatusMap,
   collapsedCategories,
@@ -146,71 +159,81 @@ export function AgendaList({
 }: AgendaListProps) {
   const theme = useTheme();
 
-  return (
-    <SectionList<AgendaListItem>
-      testID="agendaList"
-      sections={sections}
-      keyExtractor={(item) =>
-        "type" in item && item.type === "category-header"
-          ? `header-${item.category}`
-          : getTodoKey(item as AgendaEntry)
-      }
-      renderItem={({ item, section }) => {
-        // Handle category headers
-        if ("type" in item && item.type === "category-header") {
-          const categoryKey = `category:${item.category}`;
-          return (
-            <CategoryHeaderRow
-              item={item}
-              isCollapsed={collapsedCategories.has(categoryKey)}
-              onToggle={() => onToggleCategory(categoryKey)}
-            />
-          );
-        }
-
-        // Handle regular items
-        const todoItem = item as AgendaEntry;
-        if (isHabitTodo(todoItem)) {
-          return (
-            <HabitItem
-              todo={todoItem}
-              habitStatus={
-                todoItem.id ? habitStatusMap.get(todoItem.id) : undefined
-              }
-            />
-          );
-        }
+  const renderItem = useCallback(
+    ({ item, section }: SectionListRenderItemInfo<AgendaListItem>) => {
+      // Handle category headers
+      if ("type" in item && item.type === "category-header") {
+        const categoryKey = `category:${item.category}`;
         return (
-          <TodoItem
-            todo={todoItem}
-            opacity={section.key === "completed" ? 0.6 : 1}
+          <CategoryHeaderRow
+            item={item}
+            categoryKey={categoryKey}
+            isCollapsed={collapsedCategories.has(categoryKey)}
+            onToggleCategory={onToggleCategory}
           />
         );
-      }}
-      renderSectionHeader={({ section }) =>
-        section.title ? (
-          <View
-            style={[
-              styles.sectionHeader,
-              {
-                backgroundColor: theme.colors.background,
-                borderBottomColor: theme.colors.outlineVariant,
-              },
-            ]}
-          >
-            <Text variant="labelMedium" style={{ color: theme.colors.outline }}>
-              {section.title}
-            </Text>
-          </View>
-        ) : null
       }
+
+      // Handle regular items
+      const todoItem = item as AgendaEntry;
+      if (isHabitTodo(todoItem)) {
+        return (
+          <HabitItem
+            todo={todoItem}
+            habitStatus={
+              todoItem.id ? habitStatusMap.get(todoItem.id) : undefined
+            }
+          />
+        );
+      }
+      return (
+        <TodoItem
+          todo={todoItem}
+          opacity={section.key === "completed" ? 0.6 : 1}
+        />
+      );
+    },
+    [collapsedCategories, onToggleCategory, habitStatusMap],
+  );
+
+  const renderSectionHeader = useCallback(
+    ({ section }: { section: AgendaListSection }) =>
+      section.title ? (
+        <View
+          style={[
+            styles.sectionHeader,
+            {
+              backgroundColor: theme.colors.background,
+              borderBottomColor: theme.colors.outlineVariant,
+            },
+          ]}
+        >
+          <Text variant="labelMedium" style={{ color: theme.colors.outline }}>
+            {section.title}
+          </Text>
+        </View>
+      ) : null,
+    [
+      theme.colors.background,
+      theme.colors.outline,
+      theme.colors.outlineVariant,
+    ],
+  );
+
+  return (
+    <SectionList<AgendaListItem, AgendaListSection>
+      testID="agendaList"
+      sections={sections}
+      keyExtractor={agendaKeyExtractor}
+      renderItem={renderItem}
+      renderSectionHeader={renderSectionHeader}
       refreshControl={
         <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
       }
       stickySectionHeadersEnabled={false}
     />
   );
-}
+});
 
 const styles = StyleSheet.create({
   sectionHeader: {

@@ -33,6 +33,8 @@ import {
 } from "react-native-paper";
 
 const INITIAL_LOAD_RETRY_DELAY_MS = 750;
+const todoKeyExtractor = (item: Todo) => getTodoKey(item);
+const viewKeyExtractor = (item: CustomView) => item.key;
 
 export default function ViewsScreen() {
   const [selectedViewKey, setSelectedViewKey] = useState<string | null>(null);
@@ -87,9 +89,10 @@ export default function ViewsScreen() {
       : null;
 
   // Apply filters to view entries
-  const filteredEntries = selectedView
-    ? filterTodos(selectedView.entries, filters)
-    : [];
+  const filteredEntries = useMemo(
+    () => (selectedView ? filterTodos(selectedView.entries, filters) : []),
+    [selectedView, filters],
+  );
 
   const handleTodoUpdated = useCallback(
     (todo: Todo, updates: Partial<Todo>) => {
@@ -128,6 +131,33 @@ export default function ViewsScreen() {
   const handleBack = useCallback(() => {
     setSelectedViewKey(null);
   }, []);
+
+  const renderTodoItem = useCallback(
+    ({ item }: { item: Todo }) => <TodoItem todo={item} />,
+    [],
+  );
+
+  const renderViewItem = useCallback(
+    ({ item }: { item: CustomView }) => (
+      <TouchableOpacity
+        testID={`viewItem-${item.key}`}
+        style={[
+          styles.viewItem,
+          { borderBottomColor: theme.colors.outlineVariant },
+        ]}
+        onPress={() => handleViewPress(item)}
+      >
+        <View style={styles.viewItemContent}>
+          <Text variant="bodyLarge">{item.name}</Text>
+          <Text variant="bodySmall" style={{ color: theme.colors.outline }}>
+            {item.key}
+          </Text>
+        </View>
+        <IconButton icon="chevron-right" size={20} />
+      </TouchableOpacity>
+    ),
+    [handleViewPress, theme.colors.outline, theme.colors.outlineVariant],
+  );
 
   if (loading) {
     return (
@@ -246,8 +276,11 @@ export default function ViewsScreen() {
             <FlatList
               testID="viewEntriesList"
               data={filteredEntries}
-              keyExtractor={(item) => getTodoKey(item)}
-              renderItem={({ item }) => <TodoItem todo={item} />}
+              keyExtractor={todoKeyExtractor}
+              renderItem={renderTodoItem}
+              initialNumToRender={12}
+              maxToRenderPerBatch={12}
+              windowSize={7}
               refreshControl={
                 <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
               }
@@ -288,28 +321,8 @@ export default function ViewsScreen() {
         <FlatList
           testID="viewsList"
           data={views}
-          keyExtractor={(item) => item.key}
-          renderItem={({ item }) => (
-            <TouchableOpacity
-              testID={`viewItem-${item.key}`}
-              style={[
-                styles.viewItem,
-                { borderBottomColor: theme.colors.outlineVariant },
-              ]}
-              onPress={() => handleViewPress(item)}
-            >
-              <View style={styles.viewItemContent}>
-                <Text variant="bodyLarge">{item.name}</Text>
-                <Text
-                  variant="bodySmall"
-                  style={{ color: theme.colors.outline }}
-                >
-                  {item.key}
-                </Text>
-              </View>
-              <IconButton icon="chevron-right" size={20} />
-            </TouchableOpacity>
-          )}
+          keyExtractor={viewKeyExtractor}
+          renderItem={renderViewItem}
           refreshControl={
             <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
           }

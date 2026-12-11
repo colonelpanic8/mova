@@ -10,13 +10,14 @@ import {
 import { useHabitConfig } from "@/hooks/useHabitConfig";
 import { useHabitStatuses } from "@/hooks/useServerData";
 import { TodoEditingProvider } from "@/hooks/useTodoEditing";
-import { HabitStatus, Todo } from "@/services/api";
+import { Todo } from "@/services/api";
+import { buildHabitStatusMap } from "@/utils/habitAgenda";
 import { computeHabitGraphWindow } from "@/utils/habitGraphLayout";
 import { isHabitTodo } from "@/utils/habits";
 import { getTodoKey } from "@/utils/todoKey";
 import { useQuery } from "@tanstack/react-query";
 import { useFocusEffect } from "expo-router";
-import { useCallback, useMemo } from "react";
+import React, { useCallback, useMemo } from "react";
 import {
   FlatList,
   RefreshControl,
@@ -42,7 +43,13 @@ interface HabitStats {
   averageConforming: number;
 }
 
-function HabitStatsCard({ stats }: { stats: HabitStats }) {
+const habitKeyExtractor = (item: Todo) => getTodoKey(item);
+
+const HabitStatsCard = React.memo(function HabitStatsCard({
+  stats,
+}: {
+  stats: HabitStats;
+}) {
   const theme = useTheme();
 
   return (
@@ -105,7 +112,7 @@ function HabitStatsCard({ stats }: { stats: HabitStats }) {
       </Card.Content>
     </Card>
   );
-}
+});
 
 export default function HabitsScreen() {
   const theme = useTheme();
@@ -146,15 +153,10 @@ export default function HabitsScreen() {
     () => (todosQuery.data?.todos ?? []).filter(isHabitTodo),
     [todosQuery.data?.todos],
   );
-  const habitStatusMap = useMemo(() => {
-    const statusMap = new Map<string, HabitStatus>();
-    for (const status of statusesQuery.data ?? []) {
-      if (status.id) {
-        statusMap.set(status.id, status);
-      }
-    }
-    return statusMap;
-  }, [statusesQuery.data]);
+  const habitStatusMap = useMemo(
+    () => buildHabitStatusMap(statusesQuery.data ?? []),
+    [statusesQuery.data],
+  );
 
   const isLoading = todosQuery.isFetching;
   const error = todosQuery.isError ? "Failed to load habits" : null;
@@ -212,7 +214,22 @@ export default function HabitsScreen() {
     [habitStatusMap, refreshHabits],
   );
 
-  const keyExtractor = useCallback((item: Todo) => getTodoKey(item), []);
+  const listHeader = useMemo(() => <HabitStatsCard stats={stats} />, [stats]);
+
+  const listEmpty = useMemo(
+    () =>
+      !isLoading ? (
+        <View style={styles.emptyState}>
+          <Text
+            variant="bodyLarge"
+            style={{ color: theme.colors.onSurfaceVariant }}
+          >
+            No habits found
+          </Text>
+        </View>
+      ) : null,
+    [isLoading, theme.colors.onSurfaceVariant],
+  );
 
   if (configLoading) {
     return (
@@ -323,20 +340,12 @@ export default function HabitsScreen() {
         <FlatList
           data={habits}
           renderItem={renderItem}
-          keyExtractor={keyExtractor}
-          ListHeaderComponent={<HabitStatsCard stats={stats} />}
-          ListEmptyComponent={
-            !isLoading ? (
-              <View style={styles.emptyState}>
-                <Text
-                  variant="bodyLarge"
-                  style={{ color: theme.colors.onSurfaceVariant }}
-                >
-                  No habits found
-                </Text>
-              </View>
-            ) : null
-          }
+          keyExtractor={habitKeyExtractor}
+          ListHeaderComponent={listHeader}
+          ListEmptyComponent={listEmpty}
+          initialNumToRender={10}
+          maxToRenderPerBatch={8}
+          windowSize={7}
           refreshControl={
             <RefreshControl refreshing={isLoading} onRefresh={refreshHabits} />
           }

@@ -1,6 +1,6 @@
 import { DateRange, useFilters } from "@/context/FilterContext";
 import { useTemplates } from "@/context/TemplatesContext";
-import React, { useCallback } from "react";
+import React, { useCallback, useMemo } from "react";
 import { ScrollView, StyleSheet, TouchableOpacity, View } from "react-native";
 import {
   ActivityIndicator,
@@ -27,7 +27,7 @@ interface FilterOptionProps {
   testID?: string;
 }
 
-function FilterOption({
+const FilterOption = React.memo(function FilterOption({
   label,
   selected,
   excluded,
@@ -65,7 +65,7 @@ function FilterOption({
       </Text>
     </TouchableOpacity>
   );
-}
+});
 
 interface SectionProps {
   title: string;
@@ -88,6 +88,11 @@ function Section({ title, children }: SectionProps) {
 }
 
 export function FilterModal({ visible, onDismiss }: FilterModalProps) {
+  if (!visible) return null;
+  return <FilterModalContent onDismiss={onDismiss} />;
+}
+
+function FilterModalContent({ onDismiss }: { onDismiss: () => void }) {
   const theme = useTheme();
   const { filterOptions, isLoading } = useTemplates();
   const {
@@ -104,50 +109,66 @@ export function FilterModal({ visible, onDismiss }: FilterModalProps) {
     setShowHabits,
   } = useFilters();
 
+  const includedTagSet = useMemo(
+    () => new Set(filters.tags.include),
+    [filters.tags.include],
+  );
+  const excludedTagSet = useMemo(
+    () => new Set(filters.tags.exclude),
+    [filters.tags.exclude],
+  );
+  const stateSet = useMemo(() => new Set(filters.states), [filters.states]);
+  const prioritySet = useMemo(
+    () => new Set(filters.priorities),
+    [filters.priorities],
+  );
+  const categorySet = useMemo(
+    () => new Set(filters.categories),
+    [filters.categories],
+  );
+
   const handleTagPress = useCallback(
     (tag: string) => {
-      if (filters.tags.include.includes(tag)) {
-        removeTagFilter(tag);
-      } else if (filters.tags.exclude.includes(tag)) {
+      if (includedTagSet.has(tag) || excludedTagSet.has(tag)) {
         removeTagFilter(tag);
       } else {
         addTagFilter(tag, false);
       }
     },
-    [filters.tags, addTagFilter, removeTagFilter],
+    [includedTagSet, excludedTagSet, addTagFilter, removeTagFilter],
   );
 
   const handleTagLongPress = useCallback(
     (tag: string) => {
-      if (filters.tags.exclude.includes(tag)) {
+      if (excludedTagSet.has(tag)) {
         removeTagFilter(tag);
       } else {
         addTagFilter(tag, true);
       }
     },
-    [filters.tags.exclude, addTagFilter, removeTagFilter],
+    [excludedTagSet, addTagFilter, removeTagFilter],
   );
 
   const handleStatePress = useCallback(
     (state: string) => {
-      if (filters.states.includes(state)) {
+      if (stateSet.has(state)) {
         removeStateFilter(state);
       } else {
         addStateFilter(state);
       }
     },
-    [filters.states, addStateFilter, removeStateFilter],
+    [stateSet, addStateFilter, removeStateFilter],
   );
 
   const handlePriorityPress = useCallback(
     (priority: string) => {
-      if (filters.priorities.includes(priority)) {
+      if (prioritySet.has(priority)) {
         removePriorityFilter(priority);
       } else {
         addPriorityFilter(priority);
       }
     },
-    [filters.priorities, addPriorityFilter, removePriorityFilter],
+    [prioritySet, addPriorityFilter, removePriorityFilter],
   );
 
   const handleDateRangePress = useCallback(
@@ -166,19 +187,14 @@ export function FilterModal({ visible, onDismiss }: FilterModalProps) {
 
   const handleCategoryPress = useCallback(
     (category: string) => {
-      if (filters.categories.includes(category)) {
+      if (categorySet.has(category)) {
         removeCategoryFilter(category);
       } else {
         addCategoryFilter(category);
       }
     },
-    [filters.categories, addCategoryFilter, removeCategoryFilter],
+    [categorySet, addCategoryFilter, removeCategoryFilter],
   );
-
-  const isTagSelected = (tag: string) =>
-    filters.tags.include.includes(tag) || filters.tags.exclude.includes(tag);
-
-  const isTagExcluded = (tag: string) => filters.tags.exclude.includes(tag);
 
   const isDateRangeSelected = (range: string) => {
     return typeof filters.dateRange === "string" && filters.dateRange === range;
@@ -187,7 +203,7 @@ export function FilterModal({ visible, onDismiss }: FilterModalProps) {
   return (
     <Portal>
       <Modal
-        visible={visible}
+        visible
         onDismiss={onDismiss}
         contentContainerStyle={[
           styles.modal,
@@ -233,8 +249,10 @@ export function FilterModal({ visible, onDismiss }: FilterModalProps) {
                   <FilterOption
                     key={tag}
                     label={`:${tag}:`}
-                    selected={isTagSelected(tag)}
-                    excluded={isTagExcluded(tag)}
+                    selected={
+                      includedTagSet.has(tag) || excludedTagSet.has(tag)
+                    }
+                    excluded={excludedTagSet.has(tag)}
                     onPress={() => handleTagPress(tag)}
                     onLongPress={() => handleTagLongPress(tag)}
                     testID={`filterTag-${tag}`}
@@ -251,7 +269,7 @@ export function FilterModal({ visible, onDismiss }: FilterModalProps) {
                     <FilterOption
                       key={state}
                       label={state}
-                      selected={filters.states.includes(state)}
+                      selected={stateSet.has(state)}
                       onPress={() => handleStatePress(state)}
                       testID={`filterState-${state}`}
                     />
@@ -267,7 +285,7 @@ export function FilterModal({ visible, onDismiss }: FilterModalProps) {
                     <FilterOption
                       key={priority}
                       label={`[#${priority}]`}
-                      selected={filters.priorities.includes(priority)}
+                      selected={prioritySet.has(priority)}
                       onPress={() => handlePriorityPress(priority)}
                       testID={`filterPriority-${priority}`}
                     />
@@ -305,7 +323,7 @@ export function FilterModal({ visible, onDismiss }: FilterModalProps) {
                     <FilterOption
                       key={category}
                       label={category}
-                      selected={filters.categories.includes(category)}
+                      selected={categorySet.has(category)}
                       onPress={() => handleCategoryPress(category)}
                       testID={`filterCategory-${category}`}
                     />

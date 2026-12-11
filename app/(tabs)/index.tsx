@@ -22,6 +22,7 @@ import {
   formatDateForDisplay,
   formatDateRange,
   getDefaultRangeStart,
+  getTodayDateString,
   isPastDay,
 } from "@/utils/dateFormatting";
 import { filterTodos } from "@/utils/filterTodos";
@@ -128,6 +129,12 @@ export default function AgendaScreen() {
   // loading/error states and non-destructive inline indicators.
   const hasData = viewMode === "multiday" ? multiDayData !== null : !!agenda;
 
+  const selectedDateString = useMemo(
+    () => formatDateForApi(selectedDate),
+    [selectedDate],
+  );
+  const todayString = getTodayDateString();
+
   // Apply filters to agenda entries and split into active/completed
   const baseFilteredEntries = useMemo(() => {
     if (!agenda) return [];
@@ -145,10 +152,10 @@ export default function AgendaScreen() {
       ...collectCompletedSyntheticHabits(
         baseFilteredEntries,
         habitStatusMap,
-        formatDateForApi(selectedDate),
+        selectedDateString,
       ),
     ],
-    [baseFilteredEntries, habitStatusMap, selectedDate],
+    [baseFilteredEntries, habitStatusMap, selectedDateString],
   );
 
   // Check if a habit was completed on a specific date using habit status graph
@@ -158,48 +165,40 @@ export default function AgendaScreen() {
     [habitStatusMap],
   );
 
-  // Completed on the selected date (habits resolve per-date completion)
-  const isCompleted = useCallback(
-    (entry: Todo & { completedAt?: string | null }) =>
-      isEntryCompleted(
-        entry,
-        formatDateForApi(selectedDate),
-        doneStates,
-        habitStatusMap,
-      ),
-    [doneStates, habitStatusMap, selectedDate],
-  );
-
-  // Filter out habits that don't need completion and weren't completed
-  const shouldShowInAgenda = useCallback(
-    (entry: Todo & { completedAt?: string | null }): boolean =>
+  // Filter visible entries and partition active vs completed in a single pass
+  const { visibleEntries, activeEntries, completedEntries } = useMemo(() => {
+    const visible = filteredEntries.filter((entry) =>
       shouldShowEntryOnDate(
         entry,
-        formatDateForApi(selectedDate),
-        formatDateForApi(new Date()),
+        selectedDateString,
+        todayString,
         habitStatusMap,
       ),
-    [habitStatusMap, selectedDate],
-  );
-
-  const visibleEntries = useMemo(
-    () => filteredEntries.filter(shouldShowInAgenda),
-    [filteredEntries, shouldShowInAgenda],
-  );
-  const activeEntries = useMemo(
-    () =>
-      sortEntriesForListView(
-        visibleEntries.filter((entry) => !isCompleted(entry)),
-      ),
-    [visibleEntries, isCompleted],
-  );
-  const completedEntries = useMemo(
-    () =>
-      sortEntriesForListView(
-        visibleEntries.filter((entry) => isCompleted(entry)),
-      ),
-    [visibleEntries, isCompleted],
-  );
+    );
+    const active: typeof visible = [];
+    const completed: typeof visible = [];
+    for (let i = 0; i < visible.length; i++) {
+      const entry = visible[i];
+      if (
+        isEntryCompleted(entry, selectedDateString, doneStates, habitStatusMap)
+      ) {
+        completed.push(entry);
+      } else {
+        active.push(entry);
+      }
+    }
+    return {
+      visibleEntries: visible,
+      activeEntries: sortEntriesForListView(active),
+      completedEntries: sortEntriesForListView(completed),
+    };
+  }, [
+    filteredEntries,
+    selectedDateString,
+    todayString,
+    habitStatusMap,
+    doneStates,
+  ]);
 
   const toggleCategoryCollapse = useCallback((categoryKey: string) => {
     setCollapsedCategories((prev) => {
@@ -257,9 +256,16 @@ export default function AgendaScreen() {
       showCompleted,
       doneStates,
       habitStatusMap,
-      todayString: formatDateForApi(new Date()),
+      todayString,
     });
-  }, [multiDayData, filters, showCompleted, doneStates, habitStatusMap]);
+  }, [
+    multiDayData,
+    filters,
+    showCompleted,
+    doneStates,
+    habitStatusMap,
+    todayString,
+  ]);
 
   // Reset showCompleted when date changes
   useEffect(() => {
@@ -297,6 +303,12 @@ export default function AgendaScreen() {
         setSelectedDate(date);
       }
     },
+    [],
+  );
+
+  const handleShowDatePicker = useCallback(() => setShowDatePicker(true), []);
+  const handleToggleShowCompleted = useCallback(
+    () => setShowCompleted((prev) => !prev),
     [],
   );
 
@@ -353,8 +365,7 @@ export default function AgendaScreen() {
     );
   }
 
-  const isToday =
-    formatDateForApi(selectedDate) === formatDateForApi(new Date());
+  const isToday = selectedDateString === todayString;
 
   const dateLabel =
     viewMode === "multiday" && multiDayData
@@ -378,8 +389,8 @@ export default function AgendaScreen() {
           onPrevious={goToPrevious}
           onNext={goToNext}
           onToday={goToToday}
-          onShowDatePicker={() => setShowDatePicker(true)}
-          onToggleShowCompleted={() => setShowCompleted(!showCompleted)}
+          onShowDatePicker={handleShowDatePicker}
+          onToggleShowCompleted={handleToggleShowCompleted}
           onSelectViewMode={setViewMode}
           onRefresh={onRefresh}
         />
@@ -436,7 +447,7 @@ export default function AgendaScreen() {
           />
         ) : viewMode === "plan" ? (
           <DayPlannerView
-            date={formatDateForApi(selectedDate)}
+            date={selectedDateString}
             entries={showCompleted ? visibleEntries : activeEntries}
             doneStates={doneStates}
             refreshing={refreshing}

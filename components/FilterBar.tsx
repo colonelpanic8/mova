@@ -1,6 +1,6 @@
 import { FilterChip } from "@/components/FilterChip";
 import { useFilters } from "@/context/FilterContext";
-import { useState } from "react";
+import React, { useCallback, useState } from "react";
 import { ScrollView, StyleSheet, TouchableOpacity, View } from "react-native";
 import { Icon, Text, useTheme } from "react-native-paper";
 import { FilterModal } from "./FilterModal";
@@ -9,11 +9,16 @@ interface FilterBarProps {
   testID?: string;
 }
 
-export function FilterBar({ testID }: FilterBarProps) {
+export const FilterBar = React.memo(function FilterBar({
+  testID,
+}: FilterBarProps) {
   const theme = useTheme();
   const { activeFilters, hasActiveFilters, removeFilter, clearAllFilters } =
     useFilters();
   const [modalVisible, setModalVisible] = useState(false);
+
+  const openModal = useCallback(() => setModalVisible(true), []);
+  const closeModal = useCallback(() => setModalVisible(false), []);
 
   return (
     <>
@@ -35,7 +40,7 @@ export function FilterBar({ testID }: FilterBarProps) {
               styles.addButton,
               { backgroundColor: theme.colors.primaryContainer },
             ]}
-            onPress={() => setModalVisible(true)}
+            onPress={openModal}
           >
             <Icon
               source="plus"
@@ -72,13 +77,10 @@ export function FilterBar({ testID }: FilterBarProps) {
         </ScrollView>
       </View>
 
-      <FilterModal
-        visible={modalVisible}
-        onDismiss={() => setModalVisible(false)}
-      />
+      {modalVisible && <FilterModal visible onDismiss={closeModal} />}
     </>
   );
-}
+});
 
 const styles = StyleSheet.create({
   container: {

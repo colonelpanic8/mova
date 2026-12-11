@@ -4,11 +4,12 @@ import { StatePill } from "@/components/StatePill";
 import { useColorPalette } from "@/context/ColorPaletteContext";
 import { useTemplates } from "@/context/TemplatesContext";
 import { useEffectiveDoneState } from "@/hooks/useEffectiveDoneState";
-import { useTodoEditingContext } from "@/hooks/useTodoEditing";
+import { useTodoRowEditing } from "@/hooks/useTodoEditing";
 import { Todo } from "@/services/api";
 import { PriorityLevel } from "@/types/colors";
 import { withAlpha } from "@/utils/color";
-import { formatLocalDate } from "@/utils/dateFormatting";
+import { getTodayDateString } from "@/utils/dateFormatting";
+import { toDoneStatesSet } from "@/utils/habitAgenda";
 import { formatRepeater } from "@/utils/repeaterFormatting";
 import {
   formatCompletedAt,
@@ -35,6 +36,9 @@ import {
   useTheme,
 } from "react-native-paper";
 
+const PRIORITY_LEVELS = new Set<string>(["A", "B", "C", "D", "E"]);
+const EMPTY_DONE_STATES: readonly string[] = [];
+
 export interface TodoItemProps {
   todo: Todo & { completedAt?: string | null };
   opacity?: number;
@@ -47,10 +51,11 @@ export const TodoItem = React.memo(function TodoItem({
   const router = useRouter();
   const theme = useTheme();
   const { getActionColor, getPriorityColor } = useColorPalette();
+  const key = getTodoKey(todo);
   const {
-    completingIds,
-    updatingIds,
-    deletingIds,
+    isCompleting,
+    isUpdating,
+    isDeleting,
     registerSwipeable,
     closeOtherSwipeables,
     handleTodoPress,
@@ -61,29 +66,34 @@ export const TodoItem = React.memo(function TodoItem({
     openPriorityModal,
     openDeleteConfirm,
     quickComplete,
-  } = useTodoEditingContext();
+  } = useTodoRowEditing(key);
   const effectiveDoneState = useEffectiveDoneState();
   const { todoStates } = useTemplates();
   const isDone =
     !!todo.completedAt ||
-    (todo.todo != null && (todoStates?.done ?? []).includes(todo.todo));
+    (todo.todo != null &&
+      toDoneStatesSet(todoStates?.done ?? EMPTY_DONE_STATES).has(todo.todo));
 
   const internalRef = useRef<Swipeable>(null);
   const [menuVisible, setMenuVisible] = useState(false);
-  const key = getTodoKey(todo);
+
+  const openMenu = useCallback(() => setMenuVisible(true), []);
+  const closeMenu = useCallback(() => setMenuVisible(false), []);
+  const handlePriorityPress = useCallback(
+    () => openPriorityModal(todo),
+    [openPriorityModal, todo],
+  );
+
   // Tinted badge color; null for unknown priorities (falls back to neutral).
+  const upperPriority = todo.priority ? todo.priority.toUpperCase() : null;
   const priorityColor =
-    todo.priority &&
-    ["A", "B", "C", "D", "E"].includes(todo.priority.toUpperCase())
-      ? getPriorityColor(todo.priority.toUpperCase() as PriorityLevel)
+    upperPriority && PRIORITY_LEVELS.has(upperPriority)
+      ? getPriorityColor(upperPriority as PriorityLevel)
       : null;
   const scheduledOverdue =
     todo.scheduled != null &&
-    todo.scheduled.date < formatLocalDate(new Date()) &&
-    !todo.completedAt;
-  const isCompleting = completingIds.has(key);
-  const isUpdating = updatingIds.has(key);
-  const isDeleting = deletingIds.has(key);
+    !todo.completedAt &&
+    todo.scheduled.date < getTodayDateString();
 
   // Register this row's swipeable with the editing context
   useEffect(() => {
@@ -239,7 +249,7 @@ export const TodoItem = React.memo(function TodoItem({
               <Chip
                 mode="flat"
                 compact
-                onPress={() => openPriorityModal(todo)}
+                onPress={handlePriorityPress}
                 style={[
                   styles.priorityChip,
                   {
@@ -254,7 +264,7 @@ export const TodoItem = React.memo(function TodoItem({
                   color: priorityColor ?? theme.colors.onSurfaceVariant,
                 }}
               >
-                {todo.priority.toUpperCase()}
+                {upperPriority}
               </Chip>
             )}
             <LinkifiedText
@@ -280,32 +290,33 @@ export const TodoItem = React.memo(function TodoItem({
               ))}
               <Menu
                 visible={menuVisible}
-                onDismiss={() => setMenuVisible(false)}
+                onDismiss={closeMenu}
                 anchor={
                   <IconButton
                     icon="dots-vertical"
                     size={18}
-                    onPress={() => setMenuVisible(true)}
+                    onPress={openMenu}
                     style={styles.actionButton}
                   />
                 }
               >
-                {quickActions.map((action) => (
-                  <React.Fragment key={action.key}>
-                    {action.isDividerBefore && <Divider />}
-                    <Menu.Item
-                      onPress={() => {
-                        setMenuVisible(false);
-                        action.onPress();
-                      }}
-                      title={action.label}
-                      leadingIcon={action.icon}
-                      titleStyle={
-                        action.color ? { color: action.color } : undefined
-                      }
-                    />
-                  </React.Fragment>
-                ))}
+                {menuVisible &&
+                  quickActions.map((action) => (
+                    <React.Fragment key={action.key}>
+                      {action.isDividerBefore && <Divider />}
+                      <Menu.Item
+                        onPress={() => {
+                          setMenuVisible(false);
+                          action.onPress();
+                        }}
+                        title={action.label}
+                        leadingIcon={action.icon}
+                        titleStyle={
+                          action.color ? { color: action.color } : undefined
+                        }
+                      />
+                    </React.Fragment>
+                  ))}
               </Menu>
             </View>
           </View>

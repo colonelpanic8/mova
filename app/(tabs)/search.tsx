@@ -13,10 +13,18 @@ import { useTodoStates } from "@/hooks/useServerData";
 import { TodoEditingProvider } from "@/hooks/useTodoEditing";
 import { GetAllTodosResponse, Todo } from "@/services/api";
 import { filterTodos } from "@/utils/filterTodos";
+import { toDoneStatesSet } from "@/utils/habitAgenda";
 import { getTodoKey } from "@/utils/todoKey";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   FlatList,
   RefreshControl,
@@ -106,29 +114,36 @@ export default function SearchScreen() {
     [queryClient, todosKey],
   );
 
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+
+  // Pre-apply context filters and completed toggle separately from text search
+  // so typing in the search bar does not re-run date/tag/category filtering.
+  const baseFilteredTodos = useMemo(() => {
+    const contextFiltered = filterTodos(todos, filters);
+    if (showCompleted) {
+      return contextFiltered;
+    }
+    const doneStatesSet = toDoneStatesSet(doneStates);
+    return contextFiltered.filter((todo) => !doneStatesSet.has(todo.todo));
+  }, [todos, filters, showCompleted, doneStates]);
+
   const filteredTodos = useMemo(() => {
-    // First apply context filters
-    let result = filterTodos(todos, filters);
-
-    if (!showCompleted) {
-      result = result.filter((todo) => !doneStates.includes(todo.todo));
+    const trimmed = deferredSearchQuery.trim();
+    if (!trimmed) {
+      return baseFilteredTodos;
     }
-
-    // Then apply text search
-    if (searchQuery.trim()) {
-      const query = searchQuery.toLowerCase();
-      result = result.filter((todo) => {
-        const titleMatch = todo.title?.toLowerCase().includes(query);
-        const tagMatch = todo.tags?.some((tag) =>
-          tag.toLowerCase().includes(query),
-        );
-        const todoMatch = todo.todo?.toLowerCase().includes(query);
-        return titleMatch || tagMatch || todoMatch;
-      });
-    }
-
-    return result;
-  }, [searchQuery, todos, filters, showCompleted, doneStates]);
+    const query = trimmed.toLowerCase();
+    return baseFilteredTodos.filter((todo) => {
+      if (todo.title && todo.title.toLowerCase().includes(query)) return true;
+      if (todo.todo && todo.todo.toLowerCase().includes(query)) return true;
+      if (todo.tags) {
+        for (let i = 0; i < todo.tags.length; i++) {
+          if (todo.tags[i].toLowerCase().includes(query)) return true;
+        }
+      }
+      return false;
+    });
+  }, [baseFilteredTodos, deferredSearchQuery]);
 
   const listRef = useRef<FlatList<Todo>>(null);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
@@ -138,7 +153,7 @@ export default function SearchScreen() {
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
     listRef.current?.scrollToOffset({ offset: 0, animated: false });
-  }, [searchQuery, filters, showCompleted]);
+  }, [deferredSearchQuery, filters, showCompleted]);
 
   const visibleTodos = useMemo(
     () => filteredTodos.slice(0, visibleCount),

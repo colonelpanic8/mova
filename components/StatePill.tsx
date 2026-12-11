@@ -1,5 +1,6 @@
 import { useColorPalette } from "@/context/ColorPaletteContext";
 import { getContrastColor } from "@/utils/color";
+import React, { useMemo } from "react";
 import { StyleSheet } from "react-native";
 import { Chip } from "react-native-paper";
 
@@ -11,7 +12,7 @@ interface StatePillProps {
   loading?: boolean;
 }
 
-export function StatePill({
+export const StatePill = React.memo(function StatePill({
   state,
   selected = true,
   dimWhenUnselected = true,
@@ -22,6 +23,10 @@ export function StatePill({
 
   const backgroundColor = getTodoStateColor(state);
   const textColor = getContrastColor(backgroundColor);
+  const textStyle = useMemo(
+    () => ({ fontSize: 10, color: textColor }),
+    [textColor],
+  );
 
   return (
     <Chip
@@ -34,12 +39,12 @@ export function StatePill({
         !selected && dimWhenUnselected && styles.unselected,
         loading && styles.loading,
       ]}
-      textStyle={{ fontSize: 10, color: textColor }}
+      textStyle={textStyle}
     >
       {loading ? "..." : state}
     </Chip>
   );
-}
+});
 
 const styles = StyleSheet.create({
   chip: {
