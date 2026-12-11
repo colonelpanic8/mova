@@ -124,8 +124,8 @@ export default function RootLayout() {
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <KeyboardProvider>
-        <ColorPaletteProvider>
-          <PaperProvider theme={theme}>
+        <PaperProvider theme={theme}>
+          <ColorPaletteProvider>
             <SettingsProvider>
               <PersistQueryClientProvider
                 client={queryClient}
@@ -147,8 +147,8 @@ export default function RootLayout() {
                 </AuthProvider>
               </PersistQueryClientProvider>
             </SettingsProvider>
-          </PaperProvider>
-        </ColorPaletteProvider>
+          </ColorPaletteProvider>
+        </PaperProvider>
       </KeyboardProvider>
     </GestureHandlerRootView>
   );

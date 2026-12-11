@@ -25,6 +25,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { useTheme } from "react-native-paper";
@@ -103,6 +104,8 @@ export function ColorPaletteProvider({ children }: { children: ReactNode }) {
   const [config, setConfig] = useState<ColorPaletteConfig>(
     DEFAULT_COLOR_PALETTE,
   );
+  const configRef = useRef<ColorPaletteConfig>(config);
+  configRef.current = config;
   const [isLoading, setIsLoading] = useState(true);
   const theme = useTheme();
 
@@ -116,7 +119,9 @@ export function ColorPaletteProvider({ children }: { children: ReactNode }) {
         if (stored) {
           const parsed = JSON.parse(stored) as ColorPaletteConfig;
           // Merge with defaults to handle new fields in updates
-          setConfig(mergeWithDefaultPalette(parsed));
+          const merged = mergeWithDefaultPalette(parsed);
+          configRef.current = merged;
+          setConfig(merged);
         }
       } catch (error) {
         console.error("Failed to load color palette:", error);
@@ -129,6 +134,7 @@ export function ColorPaletteProvider({ children }: { children: ReactNode }) {
   const saveConfig = useCallback(async (newConfig: ColorPaletteConfig) => {
     try {
       await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(newConfig));
+      configRef.current = newConfig;
       setConfig(newConfig);
     } catch (error) {
       console.error("Failed to save color palette:", error);
@@ -148,7 +154,7 @@ export function ColorPaletteProvider({ children }: { children: ReactNode }) {
       }
       return colorValue;
     },
-    [theme],
+    [theme.colors],
   );
 
   const getTodoStateColor = useCallback(
@@ -166,32 +172,38 @@ export function ColorPaletteProvider({ children }: { children: ReactNode }) {
         DEFAULT_COLOR_PALETTE.todoStateColors["DEFAULT"];
       return resolveColor(colorValue);
     },
-    [config, resolveColor],
+    [config.todoStateColors, resolveColor],
   );
 
   const getActionColor = useCallback(
     (action: ActionButtonType): string => {
       return resolveColor(config.actionColors[action]);
     },
-    [config, resolveColor],
+    [config.actionColors, resolveColor],
   );
 
   const getPriorityColor = useCallback(
     (priority: PriorityLevel): string => {
       return resolveColor(config.priorityColors[priority]);
     },
-    [config, resolveColor],
+    [config.priorityColors, resolveColor],
   );
 
-  const getHabitColors = useCallback((): {
-    conforming: string;
-    notConforming: string;
-  } => {
-    return {
+  const resolvedHabitColors = useMemo(
+    () => ({
       conforming: resolveColor(config.habitColors.conforming),
       notConforming: resolveColor(config.habitColors.notConforming),
-    };
-  }, [config, resolveColor]);
+    }),
+    [config.habitColors, resolveColor],
+  );
+
+  const getHabitColors = useCallback(
+    (): {
+      conforming: string;
+      notConforming: string;
+    } => resolvedHabitColors,
+    [resolvedHabitColors],
+  );
 
   const getCategoryColor = useCallback(
     (category: string): string => {
@@ -208,20 +220,21 @@ export function ColorPaletteProvider({ children }: { children: ReactNode }) {
     return Object.keys(config.todoStateColors).filter(
       (key) => key !== "DEFAULT",
     );
-  }, [config]);
+  }, [config.todoStateColors]);
 
   const setTodoStateColor = useCallback(
     async (keyword: string, color: ColorValue) => {
+      const current = configRef.current;
       const newConfig = {
-        ...config,
+        ...current,
         todoStateColors: {
-          ...config.todoStateColors,
+          ...current.todoStateColors,
           [keyword.toUpperCase()]: color,
         },
       };
       await saveConfig(newConfig);
     },
-    [config, saveConfig],
+    [saveConfig],
   );
 
   const removeTodoStateColor = useCallback(
@@ -231,87 +244,94 @@ export function ColorPaletteProvider({ children }: { children: ReactNode }) {
       if (upperKeyword === "DEFAULT") {
         return;
       }
-      const { [upperKeyword]: _, ...rest } = config.todoStateColors;
+      const current = configRef.current;
+      const { [upperKeyword]: _, ...rest } = current.todoStateColors;
       const newConfig = {
-        ...config,
+        ...current,
         todoStateColors: rest,
       };
       await saveConfig(newConfig);
     },
-    [config, saveConfig],
+    [saveConfig],
   );
 
   const setActionColor = useCallback(
     async (action: ActionButtonType, color: ColorValue) => {
+      const current = configRef.current;
       const newConfig = {
-        ...config,
+        ...current,
         actionColors: {
-          ...config.actionColors,
+          ...current.actionColors,
           [action]: color,
         },
       };
       await saveConfig(newConfig);
     },
-    [config, saveConfig],
+    [saveConfig],
   );
 
   const setPriorityColor = useCallback(
     async (priority: PriorityLevel, color: ColorValue) => {
+      const current = configRef.current;
       const newConfig = {
-        ...config,
+        ...current,
         priorityColors: {
-          ...config.priorityColors,
+          ...current.priorityColors,
           [priority]: color,
         },
       };
       await saveConfig(newConfig);
     },
-    [config, saveConfig],
+    [saveConfig],
   );
 
   const setHabitColor = useCallback(
     async (key: keyof HabitColorConfig, color: ColorValue) => {
+      const current = configRef.current;
       const newConfig = {
-        ...config,
+        ...current,
         habitColors: {
-          ...config.habitColors,
+          ...current.habitColors,
           [key]: color,
         },
       };
       await saveConfig(newConfig);
     },
-    [config, saveConfig],
+    [saveConfig],
   );
 
   const setCategoryColor = useCallback(
     async (category: string, color: ColorValue) => {
+      const current = configRef.current;
       const newConfig = {
-        ...config,
+        ...current,
         categoryColors: {
-          ...config.categoryColors,
+          ...current.categoryColors,
           [category]: color,
         },
       };
       await saveConfig(newConfig);
     },
-    [config, saveConfig],
+    [saveConfig],
   );
 
   const clearCategoryColor = useCallback(
     async (category: string) => {
-      const { [category]: _, ...rest } = config.categoryColors;
+      const current = configRef.current;
+      const { [category]: _, ...rest } = current.categoryColors;
       const newConfig = {
-        ...config,
+        ...current,
         categoryColors: rest,
       };
       await saveConfig(newConfig);
     },
-    [config, saveConfig],
+    [saveConfig],
   );
 
   const randomizeTodoStateColors = useCallback(
     async (states: string[]) => {
-      const newTodoStateColors = { ...config.todoStateColors };
+      const current = configRef.current;
+      const newTodoStateColors = { ...current.todoStateColors };
       for (const state of states) {
         const upperState = state.toUpperCase();
         if (upperState !== "DEFAULT") {
@@ -319,22 +339,27 @@ export function ColorPaletteProvider({ children }: { children: ReactNode }) {
         }
       }
       const newConfig = {
-        ...config,
+        ...current,
         todoStateColors: newTodoStateColors,
       };
       await saveConfig(newConfig);
     },
-    [config, saveConfig],
+    [saveConfig],
   );
 
   const resetToDefaults = useCallback(async () => {
     await AsyncStorage.removeItem(STORAGE_KEY);
+    configRef.current = DEFAULT_COLOR_PALETTE;
     setConfig(DEFAULT_COLOR_PALETTE);
   }, []);
 
   const hydrateFromRemote = useCallback(
     async (remote: Partial<ColorPaletteConfig>) => {
-      await saveConfig(mergeWithDefaultPalette(remote));
+      const merged = mergeWithDefaultPalette(remote);
+      if (JSON.stringify(merged) === JSON.stringify(configRef.current)) {
+        return;
+      }
+      await saveConfig(merged);
     },
     [saveConfig],
   );
